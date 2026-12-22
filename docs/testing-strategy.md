@@ -23,7 +23,7 @@ npm run lint
 npm run build
 ```
 
-## Automated coverage (484 tests)
+## Automated coverage (495 tests)
 
 Counts come from `pytest --collect-only`; parametrised cases are counted individually.
 
@@ -66,13 +66,13 @@ No test calls Gemini: providers are replaced by `tests/ai_fakes.py` (a determini
 
 **Not covered by automation:** live Gemini calls, retrieval quality with real embeddings, and the faithfulness of generated prose.
 
-## Agent tests (`tests/test_agents.py`, 34 tests; `tests/test_ai_migration.py` adds the 0006 downgrade)
+## Agent tests (`tests/test_agents.py`, 45 tests; `tests/test_ai_migration.py` adds the 0006 downgrade)
 
 The real API, graphs, checkpointer and PostgreSQL are used; only the chat model and the embedder are scripted fakes (the live Gemini check is the separate script `scripts/agents_live_smoke.py`, not part of pytest).
 
 * **Search:** real catalogue results and live stock/price; invented ids dropped; drafts, archived products and filters respected; no-results answer without a model reply; unverified figures replaced; auction state; buyer-only knowledge with citations; knowledge outage degrades to a warning; follow-up comparison using earlier results and real specifications; comparison ids must come from earlier results; purchase requests refused with no order, cart or stock change; prompt injection in product text cannot close the data block.
 * **Listing:** draft built and validated, not saved; missing information requested; fabricated specifications, prices, stock, title figures and description numbers are dropped; auction rule errors and unknown categories reported; follow-up refinement from the persisted draft; seller-only guidelines; rules questions answered with citations; publish requests refused; improving an owned product never changes it; another seller's product is `404`.
-* **Platform:** cross-user isolation (read, chat, delete, list), a thread only runs its own agent, roles and CSRF, input validation, busy and full conversations (`409`), model failure leaves no checkpoint or message and a retry sees the message once, deletion removes checkpoints, graphs are acyclic, agent modules reference no write services, saver round trip / isolation / rollback / foreign key.
+* **Platform:** cross-user isolation (read, chat, delete, list), a thread only runs its own agent, roles and CSRF, input validation, busy and full conversations (`409`), model failure leaves no checkpoint or message and a retry sees the message once, deletion removes checkpoints, graphs are acyclic, agent modules reference no write services, saver round trip / isolation / rollback / foreign key; failed first messages leave no conversation (buyer and seller), a failed follow-up keeps its history, checkpoint cleanup runs while the conversation lock is held; a price needs a price cue and a stock quantity a quantity cue (a `16 GB` or `2 units` number never becomes the price).
 
 ## Not covered by automated tests
 * **Frontend:** there are no unit or end-to-end tests. The frontend is type-checked (`tsc -b` in the build) and linted (oxlint). Adding Vitest and Testing Library is listed under improvements.

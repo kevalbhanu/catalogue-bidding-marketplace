@@ -260,7 +260,7 @@ Conversations belong to their creator and to one agent. Run the agent tests with
 - Orders: persistent cart, Buy Now, checkout, auction-winner checkout, order history, simulated payment, stock reservation and release (migration `0004`), cart/orders pages and purchase controls.
 - AI foundation: provider abstraction (Gemini), pgvector knowledge store, ingestion, retrieval, grounded-answer validation, conversation-state tables (migration `0005`).
 - AI agents: LangGraph Search Agent (buyers) and Listing Agent (sellers), PostgreSQL checkpointer (migration `0006`), `/api/agents/*`, chat pages.
-- Tests: 484 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
+- Tests: 495 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
 
 **Planned, not implemented:** a real payment gateway, product embeddings for semantic search, multi-process event delivery, admin UI for categories and role management, rate limiting, email verification and password reset.
 

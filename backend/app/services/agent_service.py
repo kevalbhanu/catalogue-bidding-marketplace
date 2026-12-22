@@ -14,7 +14,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
-from sqlalchemy import text
+from sqlalchemy import delete, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -89,7 +89,11 @@ async def _run(
     thread: ConversationThread,
     graph: Any,
     graph_input: dict[str, Any],
+    *,
+    discard_thread_on_failure: bool = False,
 ) -> dict[str, Any]:
+    """Run the graph. A failed run is rolled back; when `discard_thread_on_failure` is
+    set (the request created this conversation) the empty conversation goes too."""
     if (
         await repo.count_messages(session, thread.id)
         >= settings.agent_max_thread_messages
@@ -103,21 +107,36 @@ async def _run(
     try:
         return await graph.ainvoke(graph_input, config, durability="sync")
     except GraphRecursionError:
-        await _undo(session, saver, thread.id, before)
+        await _undo(session, saver, thread, before, discard_thread_on_failure)
         raise AIResponseError("The assistant could not finish this request") from None
     except Exception:
-        await _undo(session, saver, thread.id, before)
+        await _undo(session, saver, thread, before, discard_thread_on_failure)
         raise
 
 
 async def _undo(
     session: AsyncSession,
     saver: PostgresCheckpointSaver,
-    thread_id: uuid.UUID,
+    thread: ConversationThread,
     before: str | None,
+    discard_thread: bool,
 ) -> None:
-    await session.rollback()
+    thread_id, user_id = thread.id, thread.user_id
+    # Delete this run's checkpoints while the conversation lock is still held (the
+    # saver uses its own sessions and only touches checkpoint rows, so it cannot block
+    # on our lock); rolling back first would let another request save checkpoints that
+    # this cleanup then removes.
     await saver.adelete_after(thread_id, before)
+    await session.rollback()
+    if discard_thread:
+        # Only a conversation created by this very request: nobody else has its id yet.
+        await session.execute(
+            delete(ConversationThread).where(
+                ConversationThread.id == thread_id,
+                ConversationThread.user_id == user_id,
+            )
+        )
+        await session.commit()
 
 
 async def _record(
@@ -156,7 +175,13 @@ async def chat_search(
     thread = await _lock(session, settings, thread.id, user)
     graph = build_search_graph(SearchDeps(session, settings, chat, embedder), saver)
     state = await _run(
-        session, saver, settings, thread, graph, {"messages": [HumanMessage(text_)]}
+        session,
+        saver,
+        settings,
+        thread,
+        graph,
+        {"messages": [HumanMessage(text_)]},
+        discard_thread_on_failure=thread_id is None,
     )
     reply = state["reply"]
     ids = set(reply["product_ids"])
@@ -228,7 +253,15 @@ async def chat_listing(
     graph_input: dict[str, Any] = {"messages": [HumanMessage(text_)]}
     if seed is not None:
         graph_input["draft"] = seed
-    state = await _run(session, saver, settings, thread, graph, graph_input)
+    state = await _run(
+        session,
+        saver,
+        settings,
+        thread,
+        graph,
+        graph_input,
+        discard_thread_on_failure=request.thread_id is None,
+    )
     reply = state["reply"]
     draft = ListingDraft.model_validate(state.get("draft") or {})
     missing, errors = state.get("missing", []), state.get("errors", [])

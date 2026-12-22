@@ -101,6 +101,7 @@ No rate limiting or login lockout; no password reset/email verification; logout 
 
 * **Keyword catalogue search.** The Search Agent uses the existing substring search, one keyword at a time. Synonyms, typos and meaning-based matching need product embeddings (not built).
 * **Wording is model-written.** Facts come from tools and the reply is checked for invented amounts, but the check is coarse (it cannot catch a wrong claim that reuses a real number). Product cards are always exact.
+* **Price and stock need a cue.** A price is accepted only next to ₹, Rs, INR, rupees or a price word, and stock only next to a quantity word; phrasing such as "two units" (number words) or a bare "45000" is not accepted and the assistant asks again.
 * **Listing drafts are not saved.** A seller copies the draft into the listing form; the form is not pre-filled. Images are not handled. Dates must include a time zone.
 * **Checkpoints grow.** Every step of every turn is stored until the conversation is deleted; there is no pruning. Conversations are capped at `AGENT_MAX_THREAD_MESSAGES` and history sent to the model is windowed, with no summarisation.
 * **No streaming, no rate limiting, no per-user cost limits.** Each message makes up to three model calls.

@@ -27,6 +27,7 @@ from app.models import (
     AgentCheckpoint,
     Cart,
     ConversationMessage,
+    ConversationThread,
     KnowledgeAudience,
     KnowledgeStatus,
     Order,
@@ -762,6 +763,68 @@ async def test_listing_never_invents_facts(env) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "model_price", "model_stock", "price", "stock"),
+    [
+        # the model reuses '16' (from 16 GB) as the price: no price cue, so it is dropped
+        ("Dell laptop in Laptops, 16 GB RAM, 2 units", 16, 2, None, 2),
+        ("Dell laptop in Laptops, 16 GB RAM, 2 units", 2, 16, None, None),
+        (
+            "Sony headphones in Laptops, price ₹16,000, stock 2 units",
+            16000,
+            2,
+            "16000.00",
+            2,
+        ),
+        ("Sony headphones in Laptops, Rs. 16,000, stock: 5", 16000, 5, "16000.00", 5),
+        ("Sony headphones in Laptops, price is 16000, 3 pcs", 16000, 3, "16000.00", 3),
+    ],
+)
+async def test_price_and_stock_need_their_own_cue(
+    env, text, model_price, model_stock, price, stock
+) -> None:
+    await make_category(env.sm, "Laptops")
+    headers = await seller(env)
+    env.install(
+        Script(
+            ListingExtraction=extraction(
+                title="Headphones", category_name="Laptops", listing_type="FIXED_PRICE",
+                price=model_price, stock=model_stock,
+            ),
+            DescriptionDraft=DescriptionDraft(description="Headphones."),
+        )
+    )  # fmt: skip
+    body = (await chat(env, headers, text, agent="listing")).json()
+    assert body["draft"]["price"] == price and body["draft"]["stock"] == stock
+    assert ("price" in body["missing"]) == (price is None)
+    assert ("stock" in body["missing"]) == (stock is None)
+
+
+async def test_a_stock_number_is_not_a_price_and_a_price_is_not_stock(env) -> None:
+    await make_category(env.sm, "Laptops")
+    headers = await seller(env)
+    env.install(
+        Script(
+            ListingExtraction=extraction(
+                title="Headphones", category_name="Laptops", listing_type="FIXED_PRICE",
+                price=2, stock=16000,
+            ),
+            DescriptionDraft=DescriptionDraft(description="Headphones."),
+        )
+    )  # fmt: skip
+    body = (
+        await chat(
+            env,
+            await seller(env),
+            "Headphones in Laptops, price ₹16,000, stock 2 units",
+            agent="listing",
+        )
+    ).json()
+    assert body["draft"]["price"] is None and body["draft"]["stock"] is None
+    assert {"price", "stock"} <= set(body["missing"])
+    assert headers
+
+
 async def test_listing_validation_errors_use_existing_rules(env) -> None:
     await make_category(env.sm, "Laptops")
     headers = await seller(env)
@@ -991,6 +1054,118 @@ async def test_listing_threads_are_isolated_between_sellers(env) -> None:
     assert (
         await env.client.get(f"/api/agents/listing/threads/{thread}")
     ).status_code == 404
+
+
+async def test_failed_first_message_leaves_no_conversation_buyer(env) -> None:
+    headers = await buyer(env)
+
+    def boom(_):
+        raise AITransientError()
+
+    env.install(Script(SearchPlan=boom))
+    assert (await chat(env, headers, "hello")).status_code == 503
+    assert await count(env, ConversationThread) == 0
+    assert (
+        await count(env, ConversationMessage) == 0
+        and await count(env, AgentCheckpoint) == 0
+    )
+    assert (await env.client.get("/api/agents/search/threads")).json() == []
+
+
+async def test_failed_first_message_leaves_no_conversation_seller(env) -> None:
+    headers = await seller(env)
+
+    def boom(_):
+        raise AITransientError()
+
+    env.install(Script(ListingExtraction=boom))
+    assert (
+        await chat(env, headers, "selling a thing", agent="listing")
+    ).status_code == 503
+    assert await count(env, ConversationThread) == 0
+    assert (
+        await count(env, ConversationMessage) == 0
+        and await count(env, AgentCheckpoint) == 0
+    )
+    assert (await env.client.get("/api/agents/listing/threads")).json() == []
+
+
+async def test_failed_follow_up_keeps_the_conversation_and_its_history(env) -> None:
+    headers = await buyer(env)
+    env.install(Script(SearchPlan=plan(intent="OFF_TOPIC")))
+    first = (await chat(env, headers, "hello there")).json()
+    messages, checkpoints = (
+        await count(env, ConversationMessage),
+        await count(env, AgentCheckpoint),
+    )
+
+    def boom(_):
+        raise AITransientError()
+
+    env.install(Script(SearchPlan=boom))
+    assert (
+        await chat(env, headers, "second", thread_id=first["thread_id"])
+    ).status_code == 503
+    assert await count(env, ConversationThread) == 1
+    assert await count(env, ConversationMessage) == messages == 2
+    assert await count(env, AgentCheckpoint) == checkpoints
+    detail = (
+        await env.client.get(f"/api/agents/search/threads/{first['thread_id']}")
+    ).json()
+    assert detail["messages"][0]["content"] == "hello there"
+
+
+async def test_successful_first_messages_create_conversations(env) -> None:
+    await make_category(env.sm, "Laptops")
+    env.install(
+        Script(
+            SearchPlan=plan(intent="OFF_TOPIC"),
+            ListingExtraction=extraction(intent="OFF_TOPIC"),
+        )
+    )
+    assert (await chat(env, await buyer(env), "hello")).status_code == 200
+    assert (
+        await chat(env, await seller(env), "hello", agent="listing")
+    ).status_code == 200
+    assert await count(env, ConversationThread) == 2
+
+
+async def test_failed_run_deletes_checkpoints_while_the_conversation_lock_is_held(
+    env, monkeypatch
+) -> None:
+    """Cleanup must finish before the lock is released, or it could delete the
+    checkpoints a concurrent request saves right after."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    headers = await buyer(env)
+    env.install(Script(SearchPlan=plan(intent="OFF_TOPIC")))
+    thread = (await chat(env, headers, "hello")).json()["thread_id"]
+    seen: list[bool] = []
+    original = PostgresCheckpointSaver.adelete_after
+
+    async def watched(self, thread_id, checkpoint_id):
+        async with env.sm() as other:
+            try:
+                await other.execute(
+                    text(
+                        "select id from conversation_threads where id=:i for no key update nowait"
+                    ),
+                    {"i": thread_id},
+                )
+                seen.append(False)  # we could lock it: the run's lock was already gone
+            except DBAPIError:
+                seen.append(True)
+        await original(self, thread_id, checkpoint_id)
+
+    monkeypatch.setattr(PostgresCheckpointSaver, "adelete_after", watched)
+
+    def boom(_):
+        raise AITransientError()
+
+    env.install(Script(SearchPlan=boom))
+    assert (await chat(env, headers, "again", thread_id=thread)).status_code == 503
+    assert seen == [True]
 
 
 # ============================================================ checkpointer

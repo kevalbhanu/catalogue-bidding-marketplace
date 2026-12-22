@@ -8,6 +8,7 @@ correctness: it cannot catch a wrong claim that reuses a legitimate number.
 """
 
 import re
+from collections.abc import Iterator
 
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
@@ -17,6 +18,12 @@ def _normalise(token: str) -> str:
     if "." in token:
         token = token.rstrip("0").rstrip(".")
     return token
+
+
+def number_spans(text: str) -> Iterator[tuple[str, int, int]]:
+    """(normalised number, start, end) for every number in `text`."""
+    for match in _NUMBER.finditer(text):
+        yield _normalise(match.group()), match.start(), match.end()
 
 
 def numbers_in(text: str) -> set[str]:

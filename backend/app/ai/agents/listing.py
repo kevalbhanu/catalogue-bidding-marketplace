@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.agent_prompts import LISTING_EXTRACT_SYSTEM, LISTING_WRITE_SYSTEM
 from app.ai.graph.common import history, latest_user_text, user_texts
 from app.ai.graph.state import ListingState
-from app.ai.grounding import numbers_in, ungrounded_numbers
+from app.ai.grounding import number_spans, numbers_in, ungrounded_numbers
 from app.ai.prompts import render_context
 from app.ai.providers.base import ChatProvider, EmbeddingProvider
 from app.ai.safety import neutralise
@@ -77,12 +77,39 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text).casefold()
 
 
-def _stated_number(value: float, corpus: str) -> bool:
-    """A number the seller typed? (`45000.0` matches '₹45,000'.)"""
-    text = (
+_LEAD = r"(?:\s*(?:is|of|at|around|about|[:=-]))*\s*$"
+# A price needs a currency or price word right next to the number; a quantity needs a
+# quantity word. Any other number in the message (16 GB, a model number) is no evidence.
+MONEY_BEFORE = re.compile(
+    r"(?:₹|\brs\b\.?|\binr\b|\brupees?\b|\bprices?\b|\bpriced\b|\bstart(?:s|ing)?\b"
+    r"(?:\s+(?:price|bid))?|\breserve\b(?:\s+price)?|\bbuy[\s-]?now\b(?:\s+price)?)"
+    + _LEAD,
+    re.IGNORECASE,
+)
+MONEY_AFTER = re.compile(r"\s*(?:₹|rs\b|inr\b|rupees?\b|/-)", re.IGNORECASE)
+QUANTITY_BEFORE = re.compile(
+    r"\b(?:stock|quantity|qty|available|units?)\b" + _LEAD, re.IGNORECASE
+)
+QUANTITY_AFTER = re.compile(
+    r"\s*(?:x\s*)?(?:units?|pieces?|pcs|items?|nos|available|in stock)\b", re.IGNORECASE
+)
+
+
+def _stated_with_cue(
+    value: float, corpus: str, before: re.Pattern[str], after: re.Pattern[str]
+) -> bool:
+    """Did the seller type this number next to a matching cue (₹16,000, 2 units)?"""
+    wanted = (
         f"{value:f}".rstrip("0").rstrip(".") if isinstance(value, float) else str(value)
     )
-    return text in numbers_in(corpus)
+    return any(
+        number == wanted
+        and (
+            before.search(corpus[max(0, start - 25) : start])
+            or after.match(corpus, end)
+        )
+        for number, start, end in number_spans(corpus)
+    )
 
 
 def _money(value: float) -> str:
@@ -138,21 +165,23 @@ def build_listing_graph(
         if found["listing_type"]:
             keep("listing_type", found["listing_type"])
         if found["stock"] is not None:
-            if _stated_number(found["stock"], corpus):
+            if _stated_with_cue(
+                found["stock"], corpus, QUANTITY_BEFORE, QUANTITY_AFTER
+            ):
                 keep("stock", int(found["stock"]))
             else:
                 notes.append(
-                    "I ignored the stock quantity because you did not state it."
+                    "I ignored the stock quantity because you did not state it (for example '2 units')."
                 )
         for field in MONEY_FIELDS:
             value = found[field]
             if value is None:
                 continue
-            if _stated_number(value, corpus):
+            if _stated_with_cue(value, corpus, MONEY_BEFORE, MONEY_AFTER):
                 keep(field, _money(value))
             else:
                 notes.append(
-                    f"I ignored {field.replace('_', ' ')} because you did not state it."
+                    f"I ignored {field.replace('_', ' ')} because you did not state it as an amount (for example 'Rs 16,000')."
                 )
         for field in ("auction_start_at", "auction_end_at"):
             if found[field]:
