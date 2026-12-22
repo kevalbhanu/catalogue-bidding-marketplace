@@ -7,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/app/core/config.py -> repository root is three levels above this package
 ROOT_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -34,6 +35,11 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     cookie_domain: str | None = None
+
+    # Product image uploads (local filesystem; see docs/architecture.md)
+    upload_dir: Path = BACKEND_DIR / "uploads"
+    max_upload_bytes: int = 5 * 1024 * 1024
+    max_images_per_product: int = 8
 
     @field_validator("jwt_secret_key")
     @classmethod

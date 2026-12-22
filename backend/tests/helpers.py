@@ -1,10 +1,14 @@
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from http.cookies import SimpleCookie
 
 from httpx import AsyncClient, Response
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.security import hash_password
-from app.models import RoleName
+from app.core.security import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, hash_password
+from app.models import Category, ListingType, Product, ProductStatus, RoleName
 from app.repositories import user_repository as users
 
 PASSWORD = "CorrectHorse-9"
@@ -48,3 +52,101 @@ def set_cookie_headers(response: Response) -> dict[str, str]:
     for header in response.headers.get_list("set-cookie"):
         parsed[SimpleCookie(header).keys().__iter__().__next__()] = header
     return parsed
+
+
+# ------------------------------------------------------------------ catalogue
+async def sign_in(
+    client: AsyncClient,
+    session_maker: async_sessionmaker[AsyncSession],
+    email: str,
+    roles: tuple[RoleName, ...],
+) -> dict[str, str]:
+    """Create (if needed) and log in as `email`; returns the CSRF header for writes."""
+    client.cookies.clear()
+    try:
+        await create_user(session_maker, email, roles)
+    except IntegrityError:  # user already exists from an earlier sign_in
+        pass
+    assert (await login(client, email)).status_code == 200
+    return {CSRF_HEADER_NAME: client.cookies[CSRF_COOKIE_NAME]}
+
+
+async def make_category(
+    session_maker: async_sessionmaker[AsyncSession],
+    name: str = "Electronics",
+    *,
+    is_active: bool = True,
+) -> Category:
+    async with session_maker() as session:
+        category = Category(
+            name=name, slug=name.lower().replace(" ", "-"), is_active=is_active
+        )
+        session.add(category)
+        await session.commit()
+        return category
+
+
+def product_payload(category_id: uuid.UUID, **overrides: object) -> dict:
+    payload = {
+        "title": "Vintage Camera",
+        "description": "A well kept film camera.",
+        "category_id": str(category_id),
+        "listing_type": "FIXED_PRICE",
+        "price": "99.50",
+        "stock": 3,
+    }
+    return payload | overrides
+
+
+def auction_payload(category_id: uuid.UUID, **overrides: object) -> dict:
+    start = datetime.now(UTC) + timedelta(days=1)
+    defaults = {
+        "listing_type": "AUCTION",
+        "price": None,
+        "starting_price": "50.00",
+        "auction_start_at": start.isoformat(),
+        "auction_end_at": (start + timedelta(days=3)).isoformat(),
+    }
+    return product_payload(category_id, **(defaults | overrides))
+
+
+async def insert_product(
+    session_maker: async_sessionmaker[AsyncSession],
+    seller_id: uuid.UUID,
+    category_id: uuid.UUID,
+    *,
+    title: str = "Item",
+    description: str = "Description",
+    status: ProductStatus = ProductStatus.ACTIVE,
+    listing_type: ListingType = ListingType.FIXED_PRICE,
+    price: str | None = "10.00",
+    starting_price: str | None = None,
+    created_at: datetime | None = None,
+    auction_end_at: datetime | None = None,
+) -> Product:
+    """Insert a product directly, bypassing the API (for search/sort fixtures)."""
+    async with session_maker() as session:
+        auction = listing_type is ListingType.AUCTION
+        product = Product(
+            seller_id=seller_id,
+            category_id=category_id,
+            title=title,
+            slug=f"{title.lower().replace(' ', '-')}-{uuid.uuid4().hex[:8]}",
+            description=description,
+            listing_type=listing_type,
+            status=status,
+            price=Decimal(price) if price else None,
+            starting_price=Decimal(starting_price) if starting_price else None,
+            stock=1,
+            auction_start_at=(
+                (auction_end_at or datetime.now(UTC)) - timedelta(days=1)
+                if auction
+                else None
+            ),
+            auction_end_at=auction_end_at if auction else None,
+        )
+        if created_at:
+            product.created_at = created_at
+        session.add(product)
+        await session.commit()
+        return product

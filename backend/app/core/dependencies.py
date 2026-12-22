@@ -73,3 +73,11 @@ async def verify_csrf(
         or not verify_csrf_token(csrf_header, claims)
     ):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "CSRF validation failed")
+
+
+# Role + CSRF aliases for routers. Declare the role alias BEFORE CsrfProtected in a
+# route signature so anonymous callers get 401 and wrong roles 403 before CSRF runs.
+AdminUser = Annotated[User, Depends(require_roles("ADMIN"))]
+SellerUser = Annotated[User, Depends(require_roles("SELLER"))]
+SellerOrAdminUser = Annotated[User, Depends(require_roles("SELLER", "ADMIN"))]
+CsrfProtected = Annotated[None, Depends(verify_csrf)]

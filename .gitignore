@@ -17,3 +17,5 @@ dist/
 
 .DS_Store
 Thumbs.db
+# Local product uploads (Phase 3)
+backend/uploads/

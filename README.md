@@ -1,8 +1,8 @@
 # Catalogue Bidding Marketplace
 
-A full-stack marketplace where users browse a product catalogue, bid in live auctions and find listings through AI-powered search.
+A full-stack marketplace where sellers list products at a fixed price or as timed auctions and visitors browse, search, filter and sort the catalogue.
 
-> **Status: Phase 2 (database + authentication + RBAC).** The product catalogue, auctions, bidding, cart/checkout and AI agents are **planned for later phases and are not implemented yet**.
+> **Implemented:** accounts and role-based access control, product catalogue (categories, listings, images, search). **Planned, not implemented:** bidding and auction closing, cart/checkout/payments, AI search and agents. See [docs/project-overview.md](docs/project-overview.md).
 
 ## Technology stack
 
@@ -17,7 +17,7 @@ A full-stack marketplace where users browse a product catalogue, bid in live auc
 ## Architecture overview
 
 A **modular monolith**: one FastAPI service, one PostgreSQL database, and a separate React SPA.
-Business modules live under `backend/app/modules/` (auth, products, auctions, bidding, cart, orders) and AI code under `backend/app/ai/`. These are empty skeletons in Phase 1. All database access is asynchronous. Configuration comes from a single root `.env` file.
+Implemented modules live under `backend/app/modules/` (auth, categories, products). The packages for auctions, bidding, cart, orders and AI (`backend/app/ai/`) are empty placeholders for planned work. All database access is asynchronous. Configuration comes from a single root `.env` file.
 
 ## Folder structure
 
@@ -27,15 +27,15 @@ catalogue-bidding-marketplace/
 │   └── src/             components, layouts, pages, services, hooks, context, types, utils
 ├── backend/
 │   ├── app/
-│   │   ├── api/         routers (routes/health.py)
-│   │   ├── core/        config.py (settings)
-│   │   ├── db/          session.py (async engine + get_db)
+│   │   ├── api/         health route and /api router
+│   │   ├── core/        settings, security, dependencies, errors, slug
+│   │   ├── db/          session, base, role seed, demo-data CLI
 │   │   ├── models/ schemas/ services/ repositories/
-│   │   ├── modules/     auth, products, auctions, bidding, cart, orders (planned)
+│   │   ├── modules/     auth, categories, products (auctions, bidding, cart, orders: planned)
 │   │   ├── ai/          agents, orchestrator, tools, providers, schemas (planned)
 │   │   ├── workers/
 │   │   └── main.py
-│   ├── migrations/      Alembic (no migrations yet)
+│   ├── migrations/      Alembic (0001 auth, 0002 catalogue)
 │   ├── tests/
 │   └── pyproject.toml, uv.lock, alembic.ini
 ├── docs/
@@ -77,12 +77,13 @@ The backend and Docker Compose both read the **root** `.env` (never committed). 
 | `DATABASE_URL` | `postgresql+asyncpg://user:password@localhost:5432/db`. Keep the password in sync with `POSTGRES_PASSWORD`. |
 | `APP_NAME`, `DEBUG` | App title / debug mode |
 | `CORS_ORIGINS` | JSON list of allowed frontend origins |
-| `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `GEMINI_API_KEY` | AI settings (unused until a later phase) |
+| `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `GEMINI_API_KEY` | AI settings (unused; reserved for planned AI features) |
 | `JWT_SECRET_KEY` | **Required**, at least 32 characters. Generate: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | Token and cookie lifetime (default 30) |
 | `COOKIE_SECURE` | `true` in production (HTTPS). Default `false` for local HTTP |
 | `COOKIE_SAMESITE` | `lax` (default), `strict` or `none`. `none` requires `COOKIE_SECURE=true` |
 | `COOKIE_DOMAIN` | Optional cookie domain; leave empty for host-only cookies |
+| `UPLOAD_DIR`, `MAX_UPLOAD_BYTES`, `MAX_IMAGES_PER_PRODUCT` | Optional. Image storage folder (default `backend/uploads`, git-ignored), size limit (5 MiB) and per-product image cap (8) |
 | `TEST_DATABASE_URL` | URL of the separate test database; its name must end in `_test` |
 
 Frontend: `VITE_API_BASE_URL` (default `http://localhost:8000/api`).
@@ -134,7 +135,7 @@ The landing page shows the API connection status (Connected / Disconnected / Che
 
 **Passwords:** Argon2id via `pwdlib`; hashes are never returned or logged. **Authorization:** `require_roles("ADMIN")` FastAPI dependency (401 if unauthenticated, 403 if no listed role is held).
 
-**CSRF:** state-changing authenticated requests (currently logout) must send the `X-CSRF-Token` header equal to the `csrf_token` cookie. The token is HMAC-signed, bound to the session's JWT `jti` and expires with it. Login sets it; `GET /api/auth/csrf` (needs auth) re-issues it.
+**CSRF:** state-changing authenticated requests (logout and every product, category and image write route) must send the `X-CSRF-Token` header equal to the `csrf_token` cookie. The token is HMAC-signed, bound to the session's JWT `jti` and expires with it. Login sets it; `GET /api/auth/csrf` (needs auth) re-issues it.
 
 | Method | Path | Success | Purpose |
 |---|---|---|---|
@@ -145,6 +146,31 @@ The landing page shows the API connection status (Connected / Disconnected / Che
 | GET | `/api/auth/me` | 200 | Current user and roles (401 if unauthenticated) |
 
 **Try it in Swagger** (<http://localhost:8000/docs>): 1) `POST /api/auth/register`, 2) `POST /api/auth/login` (the browser stores the cookies), 3) `GET /api/auth/me`. For logout, call `GET /api/auth/csrf`, then in `POST /api/auth/logout` add the header `X-CSRF-Token` with that value (Swagger lists `X-CSRF-Token` as a parameter of that endpoint; the `csrf_token` cookie is sent by the browser).
+
+## Product catalogue
+
+Sellers create fixed-price or auction listings (draft → active → archived), upload images (JPEG/PNG/WebP, ≤ 5 MB, max 8, stored under `backend/uploads/products`), and everyone can search, filter, sort and paginate active products. Details: [docs/api-reference.md](docs/api-reference.md), [docs/database-design.md](docs/database-design.md).
+
+| Endpoint | Who |
+|---|---|
+| `GET /api/categories`, `GET /api/categories/{slug}` | public |
+| `GET /api/admin/categories`, `POST/PATCH/DELETE /api/categories…` | ADMIN |
+| `GET /api/products` (search, `category`, `listing_type`, `min_price`, `max_price`, `sort_by`, `sort_order`, `page`, `page_size`), `GET /api/products/{id}` | public |
+| `GET /api/seller/products`, `POST /api/products`, `GET /api/products/{id}/manage`, `PATCH /api/products/{id}`, `DELETE /api/products/{id}` (archives) | SELLER (owner) / ADMIN for manage |
+| `POST /api/products/{id}/images`, `PUT …/images/order`, `PUT …/images/{image_id}/primary`, `DELETE …/images/{image_id}` | SELLER (owner) / ADMIN |
+
+Frontend routes: `/products`, `/products/:productId`, `/login`, `/register`, `/seller/products`, `/seller/products/new`, `/seller/products/:productId/edit`.
+
+**Demo data** (33 products in 5 categories, deterministic IDs, no images):
+
+```powershell
+cd backend
+uv run alembic upgrade head
+uv run python -m app.db.demo seed                      # idempotent
+uv run python -m app.db.demo reset                     # deletes ONLY the demo seller's products
+uv run python -m app.db.demo grant-role you@example.com SELLER   # dev helper: make a registered user a seller
+```
+The demo seller account is disabled (nobody can log in as it). To try the seller area: register in the UI, run `grant-role … SELLER`, sign in again.
 
 ## Test database setup
 
@@ -162,6 +188,7 @@ Set `TEST_DATABASE_URL` in `.env` (see `.env.example`). The test run migrates th
 # Backend (needs PostgreSQL running and the marketplace_test database)
 cd backend
 uv run pytest -v
+uv run ruff format --check .
 uv run ruff check .
 
 # Frontend
@@ -172,8 +199,27 @@ npm run build
 
 ## Current implementation status
 
-Done (Phase 1): project structure, FastAPI app with `/` and `/api/health`, async SQLAlchemy session, Docker Compose PostgreSQL + pgvector, React landing page with API status.
+**Implemented:**
+- Foundation: `GET /`, `GET /api/health`, async SQLAlchemy session, Docker Compose PostgreSQL + pgvector, landing page with API status.
+- Accounts: registration, login, logout, `/me`, JWT in an HttpOnly cookie, Argon2 hashing, role-based access control, signed session-bound CSRF protection, migration `0001`.
+- Catalogue: categories, products and product images (migration `0002`), fixed-price and auction listings with business rules, draft/active/archived lifecycle, seller ownership, image upload and management, public search/filter/sort/pagination, seller dashboard and product form, minimal login/register pages, demo seed/reset.
+- Tests: 204 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
 
-Done (Phase 2): users/roles/user_roles schema and initial migration, role seeding, pgvector extension, registration, login, logout, `/me`, JWT HttpOnly cookie auth, CSRF protection for logout, `require_roles` authorization, PostgreSQL integration tests, frontend auth API service (no UI yet).
+**Planned, not implemented:** bid placement and auction closing, ended-auction handling, cart, checkout, orders and payments, AI search and agents (Gemini, LangGraph), server-sent events, admin UI for categories and role management, rate limiting, email verification and password reset.
 
-Not implemented yet: login/registration UI, product catalogue, auctions, real-time bidding, cart and checkout, AI search and listing generation, LangGraph agents, SSE, admin role management, rate limiting, email verification and password reset.
+## Documentation
+
+| Document | Content |
+|---|---|
+| [docs/project-overview.md](docs/project-overview.md) | Purpose, capability status, roles, documentation map |
+| [docs/requirements-and-functionalities.md](docs/requirements-and-functionalities.md) | Implemented functionality |
+| [docs/architecture.md](docs/architecture.md) | Architecture, technology stack, key design decisions |
+| [docs/backend-architecture.md](docs/backend-architecture.md) | Backend layers and request lifecycle |
+| [docs/frontend-architecture.md](docs/frontend-architecture.md) | Frontend structure, routes, data flow |
+| [docs/database-design.md](docs/database-design.md) | ER diagram, tables, constraints, migrations |
+| [docs/api-reference.md](docs/api-reference.md) | Endpoints, payload examples, errors |
+| [docs/authentication-and-security.md](docs/authentication-and-security.md) | JWT, RBAC, CSRF, upload security |
+| [docs/application-workflows.md](docs/application-workflows.md) | Main workflows with diagrams |
+| [docs/deployment-and-configuration.md](docs/deployment-and-configuration.md) | Configuration and deployment |
+| [docs/testing-strategy.md](docs/testing-strategy.md) | Test approach and coverage |
+| [docs/known-limitations-and-future-improvements.md](docs/known-limitations-and-future-improvements.md) | Limitations and planned work |

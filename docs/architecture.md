@@ -16,8 +16,12 @@ Dependencies point one way: router → service → repository → models. `app/c
 
 ## 2. Database model
 
+Summary (full ER diagram, constraints and indexes: [database-design.md](database-design.md)):
+
 ```
 users 1 ──< user_roles >── 1 roles
+categories 1 ──< products >── 1 users (seller)
+products 1 ──< product_images
 ```
 
 - `users`: `id` (UUID, generated in Python), `email` (unique, lowercase), `full_name`, `hashed_password`, `is_active`, `token_version`, `created_at`, `updated_at` (timestamptz, UTC).
@@ -45,17 +49,17 @@ Claims: `sub` (user UUID), `exp`, `iat`, `jti`, `ver` (token version). HS256, se
 
 `require_roles("SELLER", "ADMIN")` returns a dependency that authenticates first (401 if that fails), then allows the request if the user holds **at least one** listed role, else `403`. Roles are loaded together with the user (`lazy="selectin"`), so authorization adds no per-request query.
 
-Roles other than `BUYER` can only be granted by trusted backend code (`user_repository.assign_role`). No public endpoint does it yet; admin tooling is a later phase.
+Roles other than `BUYER` can only be granted by trusted backend code (`user_repository.assign_role`). No public endpoint does it yet; admin tooling for role management is planned, not implemented.
 
 ## 6. Cookie and CSRF strategy
 
 - `access_token`: `HttpOnly`, `Path=/`, `Max-Age` = token lifetime, `Secure` / `SameSite` / `Domain` from settings. `SameSite=none` is refused unless `COOKIE_SECURE=true`.
 - CSRF uses a **signed, session-bound double-submit cookie**: the token is `<exp>.<nonce>.<HMAC-SHA256(secret, jti|exp|nonce)>`, so a cookie planted from a sibling subdomain cannot be forged and a token from another session never matches the JWT `jti`; it expires with the JWT. The server issues a `csrf_token` cookie (not HttpOnly, otherwise JS could not echo it). State-changing authenticated requests must send the same value in the `X-CSRF-Token` header. The server compares the two with `secrets.compare_digest`. The token is independent of the JWT.
 - `GET /api/auth/csrf` (requires the access cookie) issues a fresh token for the current session. Use it when the SPA cannot read the cookie, such as a frontend and API on different sites.
-- Enforced today on `POST /api/auth/logout`. Every future authenticated `POST/PUT/PATCH/DELETE` must add the `verify_csrf` dependency.
+- Enforced on `POST /api/auth/logout` and every product, category and image write route via the `CsrfProtected` dependency, declared after the role dependency. Every future authenticated `POST/PUT/PATCH/DELETE` must do the same.
 - CORS: only origins in `CORS_ORIGINS`, `allow_credentials=True` (never `*`), and `X-CSRF-Token` is an allowed header.
 
-**Future React client:** create the Axios instance with `withCredentials: true` (already done), call `fetchCsrfToken()` from `src/services/auth.ts` once after login/app start, keep the value in memory and send `X-CSRF-Token: <token>` on non-GET requests. Never put the JWT in `localStorage`. Browser `EventSource` sends cookies with `withCredentials: true`, so the future SSE endpoint can use the same `get_current_user` dependency.
+**React client:** the Axios instance uses `withCredentials: true` and a request interceptor (`src/services/api.ts`) that copies the `csrf_token` cookie into `X-CSRF-Token` on non-GET requests (works because frontend and API share the host `localhost`; `fetchCsrfToken()` remains available for cross-site deployments). Never put the JWT in `localStorage`. Browser `EventSource` sends cookies with `withCredentials: true`, so the future SSE endpoint can use the same `get_current_user` dependency.
 
 ## 7. Security limitations and future improvements
 
@@ -67,3 +71,60 @@ Roles other than `BUYER` can only be granted by trusted backend code (`user_repo
 - Passwords have length limits (8–128) but no breached-password check.
 - JWT secret rotation is not supported (single key).
 - No audit log of authentication events.
+
+## 8. Product catalogue
+
+Detailed documents: [database-design.md](database-design.md), [backend-architecture.md](backend-architecture.md), [frontend-architecture.md](frontend-architecture.md), [api-reference.md](api-reference.md).
+
+* **Data:** `categories` 1—N `products` N—1 `users` (seller); `products` 1—N `product_images`. Money is `NUMERIC(12,2)`; status and listing type are VARCHAR + CHECK; JSONB specifications; database CHECK constraints repeat the pricing rules; a partial unique index allows one primary image per product.
+* **Layering:** router → service → repository → model. Services own transactions and raise `DomainError`s that one handler in `main.py` converts to `{"detail": ...}`. Relationships use `lazy="raise"` and are loaded explicitly by the repository.
+* **Access:** public reads (active products in active categories only); a SELLER writes only their own products (other sellers receive 404); ADMIN manages categories and may manage any product. `seller_id` always comes from the session.
+* **Images:** local disk (`UPLOAD_DIR/products/<uuid>.<ext>`), content verified from bytes, served by `StaticFiles` at `/uploads/products`; the database stores only the relative URL.
+* **Search:** `ILIKE` with escaped wildcards, filters on category/type/price (`COALESCE(price, starting_price)`), five sort modes, SQL pagination with an `id` tie-breaker.
+* **Frontend:** TanStack Query for server state, filters in the URL, `AuthProvider` + `RequireRole` for the seller area, one Axios client with a CSRF interceptor.
+
+## 9. Technology stack
+
+Versions are the installed versions from `backend/uv.lock` and `frontend/package-lock.json`.
+
+| Layer | Technology | Version | Role |
+|---|---|---|---|
+| Backend | Python | 3.12 | Runtime |
+| | FastAPI / Starlette / Uvicorn | 0.168.4 / 1.11.2 / 0.58.0 | Web framework, ASGI toolkit, server |
+| | SQLAlchemy (asyncio) + asyncpg + greenlet | 2.1.10 / 0.32.0 / 3.5.6 | ORM and PostgreSQL driver |
+| | Alembic | 1.20.1 | Migrations |
+| | Pydantic / pydantic-settings | 2.14.4 / 2.16.4 | Schemas and configuration |
+| | PyJWT | 2.15.1 | JWT |
+| | pwdlib (Argon2) | 0.4.2 | Password hashing |
+| | python-multipart | 0.0.37 | Multipart upload parsing |
+| | email-validator | ≥ 2.4.0 | `EmailStr` |
+| Frontend | React / React DOM | 19.3.1 | UI |
+| | React Router | 7.18.8 | Routing |
+| | TanStack Query | 5.108.9 | Server-state cache |
+| | Axios | 1.22.0 | HTTP client |
+| | lucide-react | 1.95.0 | Icons |
+| | Vite / TypeScript | 8.4.5 / 7.1.2 | Build and type checking |
+| Database | PostgreSQL + pgvector | 16 (`pgvector/pgvector:pg16`) | Persistence |
+| Tooling | uv, npm, pytest 9.2.0, pytest-asyncio 1.5.0, httpx 0.29.0, ruff 0.17.8, oxlint 1.99.0 | | Dependency management, tests, lint |
+| Declared, unused | google-genai 3.12.0, langgraph 1.3.5, sse-starlette 4.0.1, pgvector 0.5.1 | | Reserved for planned features |
+
+## 10. Key design decisions
+
+| Decision | Reason |
+|---|---|
+| Modular monolith with router → service → repository layering | One deployable and one transaction scope; business rules testable without HTTP |
+| Services own transactions; repositories never commit | A business operation is atomic and the unit of work is explicit |
+| Domain errors mapped by one exception handler | Services stay framework-free; one error response shape |
+| JWT in an HttpOnly cookie plus signed, session-bound CSRF token | Not readable by scripts; works with browser event streams; CSRF resists cookie planting |
+| `token_version` revocation | Real logout with stateless tokens |
+| Pricing and lifecycle rules in Pydantic, service layer and database CHECK constraints | Defence in depth: bypassing one layer cannot store an inconsistent product |
+| `NUMERIC(12,2)` / `Decimal`, JSON strings | Exact money arithmetic |
+| Archive instead of delete; `ON DELETE RESTRICT` foreign keys | Preserves history and prevents accidental cascades |
+| Non-owner sellers receive 404 | Draft products are not discoverable |
+| Reserve price hidden from the public detail (`has_reserve_price` only) | A reserve price is confidential to bidders |
+| `ILIKE` search with SQL pagination and an `id` tie-breaker | Adequate for the catalogue size, no extra infrastructure, stable pages |
+| Local-disk images behind a relative URL contract | No cloud dependency; storage can change without changing the API |
+| Image content verified from bytes; random server-side filenames | Declared type and client filename are never trusted |
+| Row lock (`FOR UPDATE`) for image operations | Serialises concurrent image changes on one product |
+| TanStack Query for server state; filters in the URL | Cache invalidation after writes; shareable, bookmarkable views |
+| Tests on an isolated PostgreSQL database | Constraint, index and SQL behaviour match production |

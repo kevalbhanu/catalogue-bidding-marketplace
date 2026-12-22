@@ -1,6 +1,9 @@
+import atexit
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from urllib.parse import urlparse
@@ -52,6 +55,12 @@ os.environ["JWT_ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 os.environ["COOKIE_SECURE"] = "false"
 os.environ["COOKIE_SAMESITE"] = "lax"
 os.environ.pop("COOKIE_DOMAIN", None)
+# Uploads go to a throwaway directory, never the real backend/uploads folder.
+_UPLOAD_DIR = tempfile.mkdtemp(prefix="marketplace-test-uploads-")
+os.environ["UPLOAD_DIR"] = _UPLOAD_DIR
+os.environ["MAX_UPLOAD_BYTES"] = str(1024 * 1024)
+os.environ["MAX_IMAGES_PER_PRODUCT"] = "3"
+atexit.register(shutil.rmtree, _UPLOAD_DIR, ignore_errors=True)
 
 
 def run_alembic(*args: str) -> None:
@@ -74,7 +83,9 @@ def migrated_database() -> str:
 
 async def _truncate_users(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
-        await connection.execute(text("TRUNCATE users CASCADE"))  # roles are kept
+        await connection.execute(
+            text("TRUNCATE users, categories CASCADE")
+        )  # roles are kept; cascades to products and images
 
 
 @pytest.fixture

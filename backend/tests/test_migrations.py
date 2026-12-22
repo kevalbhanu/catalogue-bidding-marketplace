@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import inspect, text
@@ -94,3 +95,72 @@ async def test_pgvector_extension_is_available(engine: AsyncEngine) -> None:
         )
     assert installed == 1
     assert distance == 1.0
+
+
+async def test_catalogue_downgrade_removes_only_catalogue_objects(
+    engine: AsyncEngine,
+) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(USER_INSERT, {"email": "keep@example.com"})
+    await asyncio.to_thread(run_alembic, "downgrade", "0001")
+    async with engine.connect() as connection:
+        tables = set(await connection.run_sync(lambda c: inspect(c).get_table_names()))
+        users = await connection.scalar(text("SELECT count(*) FROM users"))
+        roles = await connection.scalar(text("SELECT count(*) FROM roles"))
+        vector = await connection.scalar(
+            text("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")
+        )
+    assert {"categories", "products", "product_images"}.isdisjoint(tables)
+    assert {"users", "roles", "user_roles"} <= tables
+    assert (users, roles, vector) == (1, 3, 1)  # auth data and pgvector untouched
+    await asyncio.to_thread(run_alembic, "upgrade", "head")
+
+
+async def test_database_rejects_inconsistent_products(engine: AsyncEngine) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(USER_INSERT, {"email": "db@example.com"})
+        await connection.execute(
+            text(
+                "INSERT INTO categories (id, name, slug) VALUES (gen_random_uuid(), 'C', 'c')"
+            )
+        )
+    insert = text(
+        "INSERT INTO products (id, seller_id, category_id, title, slug, description,"
+        " listing_type, price, starting_price, stock, auction_start_at, auction_end_at)"
+        " SELECT gen_random_uuid(), u.id, c.id, 't', :slug, 'd', :type, :price, :start,"
+        " :stock, :s_at, :e_at FROM users u, categories c"
+    )
+    ok = {
+        "type": "FIXED_PRICE",
+        "price": 5,
+        "start": None,
+        "stock": 1,
+        "s_at": None,
+        "e_at": None,
+    }
+    bad_rows = [
+        {"slug": "a", "price": 0},  # non-positive price
+        {"slug": "b", "price": None},  # fixed price without price
+        {"slug": "c", "start": 3},  # fixed price with starting price
+        {"slug": "d", "stock": -1},
+        {"slug": "e", "type": "BARTER"},
+        {
+            "slug": "f",
+            "type": "AUCTION",
+            "price": None,
+        },  # auction without start price/dates
+        {
+            "slug": "g",
+            "type": "AUCTION",
+            "price": None,
+            "start": 3,
+            "s_at": datetime(2030, 1, 2, tzinfo=UTC),
+            "e_at": datetime(2030, 1, 1, tzinfo=UTC),
+        },
+    ]
+    for row in bad_rows:
+        with pytest.raises(IntegrityError):
+            async with engine.begin() as connection:
+                await connection.execute(insert, ok | row)
+    async with engine.begin() as connection:
+        await connection.execute(insert, ok | {"slug": "fine"})  # a valid row works
