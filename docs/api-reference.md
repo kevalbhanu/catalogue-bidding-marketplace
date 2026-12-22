@@ -76,7 +76,7 @@ Ordering always ends with the product `id` as a tie-breaker, so pages never over
 | GET | `/api/seller/products` | SELLER | Own products (all statuses); `?status=`, `page`, `page_size`; newest first |
 | POST | `/api/products` | SELLER + CSRF | 201; always `DRAFT`; `seller_id` from session; body rejects `seller_id`, `status`, `slug` |
 | GET | `/api/products/{id}/manage` | SELLER (owner) / ADMIN | Full detail incl. `status`, `seller_id`, `reserve_price` |
-| PATCH | `/api/products/{id}` | SELLER (owner) / ADMIN + CSRF | Partial update incl. `status`; absent fields unchanged, explicit `null` clears optional fields |
+| PATCH | `/api/products/{id}` | SELLER (owner) / ADMIN + CSRF | Partial update incl. `status`; absent fields unchanged, explicit `null` clears optional fields. **Changing `stock` requires `expected_stock`** (the stock the caller saw): if the current stock differs (orders change it), the request is refused with 409 and nothing changes; sending only one of the two gives 422. Omitting `stock` never touches it. A sold-out `ACTIVE` listing can be edited without restocking; publishing needs stock |
 | DELETE | `/api/products/{id}` | SELLER (owner) / ADMIN + CSRF | **Archives** (status `ARCHIVED`), returns the product; idempotent |
 
 ### Product images (SELLER owner / ADMIN, CSRF)
@@ -117,6 +117,51 @@ An *auction product* is a product with `listing_type = AUCTION`. The product mus
 | zero, negative, non-numeric, more than two decimals, too large, extra body fields | `422` |
 
 **Event stream** (`text/event-stream`): each event has an `id`, an `event` name and a JSON `data` payload. Names: `auction_started`, `bid_placed`, `auction_extended`, `auction_ended`, `auction_settled`. Every payload contains `event_id`, `type`, `product_id`, `auction_id`, `currency`, `current_price`, `bid_count`, `auction_end_at`, `status` and `timestamp`; `bid_placed` adds `bid {id, amount, bidder_name, created_at}`; `auction_settled` adds `has_winner`, `winning_amount`, `winner_name` and `settled_at`. A heartbeat comment is sent every 15 seconds. Events are published only after the database commit. There is no replay: `Last-Event-ID` is not honoured, because events are held only in process memory; clients must refetch `/auction` and `/bids` after reconnecting. Unknown or inactive products answer 404 before the stream starts.
+
+### Cart, checkout and orders (BUYER only)
+
+All endpoints require a signed-in account with the `BUYER` role (401 without a session, 403 for other roles). Changing requests also need the CSRF header. Request bodies reject unknown fields (422), so a client cannot send a price, total, user id or status.
+
+| Method | Path | Purpose | Success |
+|---|---|---|---|
+| GET | `/api/cart` | Current cart with live prices and availability | 200 |
+| POST | `/api/cart/items` | Add `{product_id, quantity}`; an existing product's quantity is increased | 200 (cart) |
+| PATCH | `/api/cart/items/{item_id}` | Set `{quantity}` | 200 (cart) |
+| DELETE | `/api/cart/items/{item_id}` | Remove one line | 200 (cart) |
+| DELETE | `/api/cart` | Empty the cart | 200 (cart) |
+| POST | `/api/checkout` | Turn the cart into one order | 201 (order) |
+| POST | `/api/checkout/buy-now` | `{product_id, quantity}` becomes an order | 201 (order) |
+| GET | `/api/checkout/auctions/{product_id}` | Whether the caller may buy this settled auction | 200 |
+| POST | `/api/checkout/auctions/{product_id}` | Order the auction at the winning bid | 201 (order) |
+| GET | `/api/orders` | Own orders, newest first (`page`, `page_size` 1–50, default 10) | 200 (page) |
+| GET | `/api/orders/{order_id}` | One own order | 200 |
+| POST | `/api/orders/{order_id}/pay` | Simulated payment | 200 (order) |
+| POST | `/api/orders/{order_id}/cancel` | Cancel an order awaiting payment | 200 (order) |
+
+**Cart response:** `items[]` (`id`, `product_id`, `title`, `image_url`, `currency`, `unit_price`, `quantity`, `line_total`, `available_stock`, `available`, `issue`), `item_count`, `subtotal`, `total`, `currency`, `can_checkout`. Unavailable lines are returned with `issue` set and are left out of the totals; `can_checkout` is true only when every line is available and the cart is not empty.
+
+**Order response:** `id`, `order_number`, `status`, `payment_status`, `subtotal`, `total_amount`, `currency`, `is_auction_order`, `created_at`, `updated_at`, `paid_at`, `items[]` (`id`, `product_id` (null if the product was deleted), `product_title_snapshot`, `quantity`, `unit_price`, `line_total`, `currency`). Buyer and seller ids, the idempotency key and the payment provider reference are not exposed.
+
+**`Idempotency-Key` header** (8–64 characters): **required** on `POST /api/checkout/buy-now` (missing or malformed gives 422), optional on `POST /api/checkout`. Retrying with the same key (same buyer) returns the original order with 201 and creates nothing new. Reusing a key for a *different* request (another product or quantity for Buy Now, or a cart that is not empty for checkout) returns 409. Auction checkout takes no key: the one-live-order rule makes it idempotent by itself (a repeat returns 409). Without a key, a repeated cart checkout finds the emptied cart and returns 409. Each intentional new Buy Now purchase uses a new key.
+
+**Auction purchase status:** `{eligible, reason, amount, currency, order_id}`. `amount` and `order_id` are filled in only for the winning bidder.
+
+**Payment request:**
+
+```json
+{ "amount": "48.00", "currency": "INR", "simulate": "SUCCESS" }
+```
+
+`amount` and `currency` must equal the stored order (otherwise 422); `simulate` is `SUCCESS` or `FAILURE`. This switch exists only because the payment is a mock. Success gives `status: CONFIRMED`, `payment_status: SUCCEEDED`. Failure gives `status: CANCELLED`, `payment_status: FAILED` and returns the stock. A repeated request on an order that is no longer awaiting payment is refused (409) with no side effects.
+
+**Errors**
+
+| Status | When |
+|---|---|
+| 401 / 403 | No session / not a buyer, missing or invalid CSRF, or a non-winner buying an auction |
+| 404 | Product, cart line, auction or order not found; a draft, archived or inactive-category product (Buy Now and cart alike); another buyer's order; a product the caller may not see |
+| 409 | A product in the cart became unavailable (archived, draft, inactive category), out of stock or fewer units than requested (`Only N in stock`), own listing, auction listing in the cart or Buy Now, empty cart, auction not settled or without a winner, an order for the auction already exists, order not awaiting payment, paid order cancelled, `Idempotency-Key` reused for a different request |
+| 422 | Invalid quantity (below 1 or above 10 000), unknown field, bad `Idempotency-Key`, payment amount or currency mismatch |
 
 ### Static files
 `GET /uploads/products/<uuid>.<jpg|png|webp>` — only this folder is exposed.

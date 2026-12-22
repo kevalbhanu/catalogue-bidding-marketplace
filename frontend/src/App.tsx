@@ -4,11 +4,19 @@ import { Route, Routes } from 'react-router-dom'
 import { RequireRole } from './components/RequireRole'
 import { MainLayout } from './layouts/MainLayout'
 import { AuthPage } from './pages/AuthPage'
+import { CartPage } from './pages/CartPage'
+import { CheckoutPage } from './pages/CheckoutPage'
 import { LandingPage } from './pages/LandingPage'
+import { OrderDetailPage } from './pages/OrderDetailPage'
+import { OrdersPage } from './pages/OrdersPage'
 import { ProductDetailPage } from './pages/ProductDetailPage'
 import { ProductFormPage } from './pages/ProductFormPage'
 import { ProductsPage } from './pages/ProductsPage'
 import { SellerProductsPage } from './pages/SellerProductsPage'
+
+function buyerOnly(element: ReactNode) {
+  return <RequireRole roles={['BUYER']}>{element}</RequireRole>
+}
 
 function sellerOnly(element: ReactNode) {
   return <RequireRole roles={['SELLER', 'ADMIN']}>{element}</RequireRole>
@@ -32,6 +40,10 @@ export default function App() {
           path="/seller/products/:productId/edit"
           element={sellerOnly(<ProductFormPage />)}
         />
+        <Route path="/cart" element={buyerOnly(<CartPage />)} />
+        <Route path="/checkout" element={buyerOnly(<CheckoutPage />)} />
+        <Route path="/orders" element={buyerOnly(<OrdersPage />)} />
+        <Route path="/orders/:orderId" element={buyerOnly(<OrderDetailPage />)} />
         <Route path="*" element={<p>Page not found.</p>} />
       </Routes>
     </MainLayout>

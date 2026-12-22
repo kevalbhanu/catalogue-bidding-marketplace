@@ -250,3 +250,57 @@ async def test_auction_migration_backfills_and_downgrades_cleanly(
     assert (products, users, roles, vector, functions) == (4, 1, 3, 1, 0)
     assert "currency" not in columns
     await asyncio.to_thread(run_alembic, "upgrade", "head")  # and back up again
+
+
+async def test_order_migration_downgrades_without_touching_earlier_data(
+    engine: AsyncEngine,
+) -> None:
+    """0004 -> 0003 drops only carts/orders/payments; auctions, bids, products, users,
+    roles and pgvector survive, and upgrading again restores the schema."""
+    await asyncio.to_thread(run_alembic, "upgrade", "head")
+    async with engine.begin() as connection:
+        await connection.execute(USER_INSERT, {"email": "o@example.com"})
+        await connection.execute(
+            text(
+                "INSERT INTO categories (id, name, slug) VALUES (gen_random_uuid(), 'C', 'c')"
+            )
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO products (id, seller_id, category_id, title, slug, description,"
+                " listing_type, status, price, stock)"
+                " SELECT gen_random_uuid(), u.id, c.id, 'P', 'p', 'd', 'FIXED_PRICE',"
+                " 'ACTIVE', 10, 3 FROM users u, categories c"
+            )
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO orders (id, buyer_id, order_number, subtotal, total_amount,"
+                " currency) SELECT gen_random_uuid(), id, 'ORD-X', 10, 10, 'INR' FROM users"
+            )
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO order_items (id, order_id, product_id, seller_id,"
+                " product_title_snapshot, quantity, unit_price, line_total, currency)"
+                " SELECT gen_random_uuid(), o.id, p.id, p.seller_id, 'P', 1, 10, 10, 'INR'"
+                " FROM orders o, products p"
+            )
+        )
+    await asyncio.to_thread(run_alembic, "downgrade", "0003")
+    async with engine.connect() as connection:
+        tables = set(await connection.run_sync(lambda c: inspect(c).get_table_names()))
+        counts = [
+            await connection.scalar(text(f"SELECT count(*) FROM {name}"))
+            for name in ("products", "users", "roles")
+        ]
+        vector = await connection.scalar(
+            text("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")
+        )
+    phase5 = {"carts", "cart_items", "orders", "order_items", "mock_payments"}
+    assert phase5.isdisjoint(tables) and {"auctions", "bids", "products"} <= tables
+    assert counts == [1, 1, 3] and vector == 1
+    await asyncio.to_thread(run_alembic, "upgrade", "head")
+    async with engine.connect() as connection:
+        tables = set(await connection.run_sync(lambda c: inspect(c).get_table_names()))
+    assert phase5 <= tables

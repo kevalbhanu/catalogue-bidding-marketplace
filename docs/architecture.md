@@ -23,6 +23,8 @@ users 1 ──< user_roles >── 1 roles
 categories 1 ──< products >── 1 users (seller)
 products 1 ──< product_images
 products 1 ──── 1 auctions 1 ──< bids >── 1 users (bidder)
+users 1 ── 1 carts 1 ──< cart_items >── 1 products
+users 1 ──< orders 1 ──< order_items >── 0..1 products ;  orders 1 ── 0..1 mock_payments
 ```
 
 - `users`: `id` (UUID, generated in Python), `email` (unique, lowercase), `full_name`, `hashed_password`, `is_active`, `token_version`, `created_at`, `updated_at` (timestamptz, UTC).
@@ -95,7 +97,17 @@ Detailed documents: [backend-architecture.md](backend-architecture.md) (bid flow
 * **Realtime:** Server-Sent Events from an in-memory broadcaster. Events are published only after the transaction commits and carry no private data. The browser treats events as a prompt to refetch authoritative state.
 * **Single process:** the worker and the broadcaster are in-process. Several workers or replicas need a shared broker for events and a coordinated worker; see [known-limitations-and-future-improvements.md](known-limitations-and-future-improvements.md).
 
-## 10. Technology stack
+## 10. Orders and payments
+
+Detailed documents: [backend-architecture.md](backend-architecture.md), [database-design.md](database-design.md), [application-workflows.md](application-workflows.md).
+
+* **Stock is reserved when the order is created** (`PENDING_PAYMENT`) and released exactly once if the order is cancelled or its payment fails. `products.stock` stays the only inventory counter.
+* **Consistency:** checkout, payment and cancellation run in one transaction under row locks taken in one order (cart, order, products by id, auction). Overselling is prevented by the product lock, not by application checks alone, and is covered by real concurrent tests.
+* **Retries:** an `Idempotency-Key` (required for Buy Now, optional for cart checkout) makes a repeated request return the original order.
+* **Payment is simulated** behind a small provider class; a real gateway would replace that class and drop the `simulate` field.
+* **Snapshots:** order lines copy title and price, so history is unaffected by later catalogue changes.
+
+## 11. Technology stack
 
 Versions are the installed versions from `backend/uv.lock` and `frontend/package-lock.json`.
 
@@ -121,7 +133,7 @@ Versions are the installed versions from `backend/uv.lock` and `frontend/package
 | Realtime | sse-starlette 4.0.1 | | Server-Sent Events for live auctions |
 | Declared, unused | google-genai 3.12.0, langgraph 1.3.5, pgvector 0.5.1 | | Reserved for planned features |
 
-## 11. Key design decisions
+## 12. Key design decisions
 
 | Decision | Reason |
 |---|---|

@@ -67,14 +67,20 @@ function moneyError(value: string, label: string, allowZero = false): string {
 }
 
 /** Mirrors the backend rules for fast feedback; the API remains authoritative. */
-export function validate(values: FormValues, publish: boolean): FormErrors {
+/** `savedStock`: the stock stored when editing; an untouched value (even 0) is allowed. */
+export function validate(
+  values: FormValues,
+  publish: boolean,
+  savedStock?: number,
+): FormErrors {
   const errors: FormErrors = {}
   const title = values.title.trim()
   if (!title) errors.title = 'Title is required'
   else if (title.length > 200) errors.title = 'Title must be at most 200 characters'
   if (!values.description.trim()) errors.description = 'Description is required'
   if (!values.category_id) errors.category_id = 'Choose a category'
-  if (!/^\d+$/.test(values.stock) || Number(values.stock) < 1) {
+  const untouched = !publish && values.stock === String(savedStock)
+  if (!untouched && (!/^\d+$/.test(values.stock) || Number(values.stock) < 1)) {
     errors.stock = 'Stock must be a whole number of at least 1'
   }
   const keys = values.specs.map((spec) => spec.key.trim()).filter(Boolean)

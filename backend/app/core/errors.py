@@ -12,6 +12,10 @@ class DomainError(Exception):
         self.extra = extra  # extra JSON string fields returned beside `detail`
 
 
+class ForbiddenError(DomainError):
+    status_code = 403
+
+
 class NotFoundError(DomainError):
     status_code = 404
 

@@ -1,9 +1,10 @@
 import { useMutation } from '@tanstack/react-query'
-import { Hammer } from 'lucide-react'
+import { Hammer, ShoppingCart } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 
 import { useAuth } from '../hooks/useAuth'
+import { useCart } from '../hooks/useOrders'
 
 export function MainLayout({ children }: { children: ReactNode }) {
   const { user, signOut } = useAuth()
@@ -13,6 +14,8 @@ export function MainLayout({ children }: { children: ReactNode }) {
     onSuccess: () => navigate('/'),
   })
   const isSeller = user?.roles.includes('SELLER') ?? false
+  const isBuyer = user?.roles.includes('BUYER') ?? false
+  const cart = useCart()
 
   return (
     <div className="layout">
@@ -23,6 +26,15 @@ export function MainLayout({ children }: { children: ReactNode }) {
         <nav className="nav" aria-label="Main">
           <NavLink to="/products">Catalogue</NavLink>
           {isSeller && <NavLink to="/seller/products">My products</NavLink>}
+          {isBuyer && (
+            <>
+              <NavLink to="/cart">
+                <ShoppingCart size={16} aria-hidden /> Cart
+                {cart.data ? ` (${cart.data.item_count})` : ''}
+              </NavLink>
+              <NavLink to="/orders">Orders</NavLink>
+            </>
+          )}
           {user ? (
             <>
               <span className="muted">{user.full_name}</span>

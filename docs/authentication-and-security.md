@@ -106,6 +106,18 @@ csrf_token = <exp>.<nonce>.<HMAC-SHA256(JWT_SECRET, "csrf|" + jti + "|" + exp + 
 | Event integrity | Events are published after commit; rejected or rolled-back bids are never announced; the stream is public and read-only |
 | Resource use | Each subscriber queue holds at most 50 events; a slower client is dropped; the stream holds no database connection |
 
+## Orders and payments security
+
+* **Authorization:** every cart, checkout and order endpoint requires the `BUYER` role (role check before CSRF, so anonymous gets 401 and the wrong role 403). Changing requests need the CSRF header like all others.
+* **Ownership:** orders and cart lines are always looked up together with the signed-in user's id. Another buyer's order returns 404, so ids cannot be probed.
+* **Server-side truth:** request models forbid unknown fields. Price, totals, currency, buyer, seller and status are never read from the client; the payment request must echo the stored amount and currency and is rejected if they differ.
+* **Own listings:** a seller cannot buy their own product, in the cart, Buy Now or checkout.
+* **Auction winners:** only the recorded winner of a settled auction can order it; the amount comes from the stored winning bid. Others learn neither the amount nor the winner's order.
+* **State integrity:** the order state machine is enforced by the service under row locks and by a database CHECK constraint, so a paid order cannot be cancelled and a failed payment cannot be revived.
+* **Payment data:** no card, bank or credential data is accepted, stored or logged. The payment provider reference is internal and never returned.
+* **Idempotency keys** are scoped to the buyer, so one buyer cannot replay or collide with another's key. `Idempotency-Key` is allowed by CORS for the configured frontend origin only.
+* **Order numbers** are random, not sequential.
+
 ## 8. Secrets and configuration
 `.env` is git-ignored; `.env.example` holds placeholders only. `JWT_SECRET_KEY` has no default. Tests force their own secret and database (see [testing-strategy.md](testing-strategy.md)).
 

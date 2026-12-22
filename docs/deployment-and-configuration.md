@@ -69,3 +69,11 @@ The worker is started and stopped by the FastAPI lifespan, so `uvicorn app.main:
 * Create after model changes: `uv run alembic revision --autogenerate --rev-id 0004 -m "message"`, then review the file by hand (autogenerate does not see CHECK-constraint changes and writes older typing style; run `ruff check --fix`).
 * Apply: `uv run alembic upgrade head`. Verify no drift: `uv run alembic check`.
 * Never edit an applied revision. Never run `downgrade` on the development database; test downgrades on `marketplace_test`.
+
+## Orders
+
+* **Migration `0004`** is additive (five new tables). Run `uv run alembic upgrade head` before starting the new backend.
+* **No new settings, secrets or dependencies.** Payment is simulated in process; there are no gateway keys.
+* **CORS:** `Idempotency-Key` is added to the allowed request headers. A frontend served from another origin works unchanged as long as that origin is in `CORS_ORIGINS`.
+* **Production note:** the `simulate` field of the payment request exists only to exercise the mock. A deployment with a real gateway must remove it and replace `services/payment_provider.py`.
+* **Unpaid orders** keep their stock reserved until paid or cancelled; there is no expiry job (see known limitations).

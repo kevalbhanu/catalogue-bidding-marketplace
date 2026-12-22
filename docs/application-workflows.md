@@ -145,3 +145,45 @@ Reserve not met, or no bids, still settles the auction, with no winner. The prod
 
 ## 11. Live updates in the browser
 The panel opens one `EventSource` to `/api/products/{id}/auction/events` (the initial queries run at mount). The server registers the subscriber immediately after it sends the response headers, and the browser's `onopen` (which fires after those headers) triggers a refetch, so anything committed before the subscription is in the refetched state and anything committed after it arrives as an event. This ordering also covers every reconnect, so no event replay is needed. On open (first connect or reconnect) and on every event the panel refetches `/auction` and `/bids`. If the connection drops, the browser retries automatically and the indicator shows "Live updates paused" meanwhile; the Refresh button works at any time.
+
+## 12. Cart and checkout
+
+```mermaid
+sequenceDiagram
+    participant B as Buyer
+    participant API
+    participant DB as PostgreSQL
+    B->>API: POST /api/cart/items (product, quantity)
+    API->>DB: validate product, upsert cart line
+    B->>API: POST /api/checkout (Idempotency-Key)
+    API->>DB: lock cart, lock products by id
+    API->>API: re-validate every line at current price and stock
+    API->>DB: deduct stock, insert order (PENDING_PAYMENT) and lines, clear cart
+    API-->>B: 201 order
+```
+
+A failing line (archived, sold out, fewer units, price now different) rejects the whole checkout; nothing is deducted and the cart is kept. The order uses the price read under the lock, not the price when the item was added.
+
+## 13. Buy Now
+
+The same transaction as checkout for one product and quantity, without reading or changing the cart. Auction listings and the buyer's own products are refused.
+
+## 14. Payment and order states
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING_PAYMENT: order created, stock reserved
+    PENDING_PAYMENT --> CONFIRMED: pay (simulate SUCCESS)
+    PENDING_PAYMENT --> CANCELLED: pay (simulate FAILURE), stock released
+    PENDING_PAYMENT --> CANCELLED: cancel, stock released
+    CONFIRMED --> [*]
+    CANCELLED --> [*]
+```
+
+* `payment_status` follows: `PENDING` → `SUCCEEDED` (with `paid_at`) or `FAILED`. A cancelled-by-buyer order keeps `PENDING`.
+* `CONFIRMED` and `CANCELLED` are final. Paying or cancelling again returns 409 (cancelling an already cancelled order is accepted and changes nothing). Stock is never restored twice.
+* The payment request must echo the order's amount and currency; the outcome is chosen by the `simulate` field because there is no real gateway.
+
+## 15. Winning an auction
+
+After settlement the winner opens the product page, where the panel shows *You won this auction* with the winning amount and *Complete purchase*. That creates an order with one line (quantity 1) at the winning bid and the product's stock moves from 1 to 0. If payment fails or the order is cancelled, the stock returns and the winner can order again; an auction never has more than one live order. Reserve-not-met and no-bid auctions have no winner and cannot be ordered.

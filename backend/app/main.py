@@ -14,7 +14,9 @@ from app.core.security import CSRF_HEADER_NAME
 from app.db.session import SessionLocal, engine
 from app.modules.auctions.router import router as auctions_router
 from app.modules.auth.router import router as auth_router
+from app.modules.cart.router import router as cart_router
 from app.modules.categories.router import router as categories_router
+from app.modules.orders.router import router as orders_router
 from app.modules.products.router import router as products_router
 from app.workers.auction_worker import AuctionWorker
 
@@ -42,7 +44,13 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept", CSRF_HEADER_NAME],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        CSRF_HEADER_NAME,
+        "Idempotency-Key",
+    ],
 )
 
 app.include_router(api_router)
@@ -50,6 +58,8 @@ app.include_router(auth_router)
 app.include_router(categories_router)
 app.include_router(products_router)
 app.include_router(auctions_router)
+app.include_router(cart_router)
+app.include_router(orders_router)
 
 # Only the product-upload folder is exposed, never the wider upload directory.
 _product_uploads = settings.upload_dir.resolve() / "products"

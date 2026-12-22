@@ -189,6 +189,16 @@ Auction listings run a complete bidding engine. All decisions (is a bid valid, w
 | `GET /api/products/{id}/auction`, `GET /api/products/{id}/bids`, `GET /api/products/{id}/auction/events` | public |
 | `POST /api/products/{id}/bids` | BUYER (not the seller of that product) |
 
+## Cart, checkout and orders
+
+Signed-in **BUYER** accounts can buy fixed-price products and settled auctions they won.
+
+* Add products to a persistent cart (`/cart`), review and place the order (`/checkout`), then pay on the order page (`/orders/:id`). Or use **Buy now** on a product page.
+* Placing an order **reserves stock**; a failed payment or a cancellation releases it again. Orders that are never paid or cancelled keep their stock reserved (there is no expiry yet).
+* **Payment is simulated.** There is no gateway and no card data. The order page offers *Payment succeeds* / *Payment fails* so both outcomes can be exercised; the API takes the same `simulate` field (`SUCCESS` or `FAILURE`).
+* A buyer cannot buy their own listing. Prices, totals and statuses are always computed by the server.
+* Details: [docs/api-reference.md](docs/api-reference.md), [docs/application-workflows.md](docs/application-workflows.md), [docs/database-design.md](docs/database-design.md).
+
 ## Test database setup
 
 Tests run against real PostgreSQL in a separate database so development data is never touched. Create it once (safe, non-destructive):
@@ -221,9 +231,10 @@ npm run build
 - Accounts: registration, login, logout, `/me`, JWT in an HttpOnly cookie, Argon2 hashing, role-based access control, signed session-bound CSRF protection, migration `0001`.
 - Auctions: bidding with a transactional minimum-increment rule, anti-sniping, reserve-price settlement by a background worker, bid history, Server-Sent Events, auction panel on the product page (migration `0003`), prices in INR.
 - Catalogue: categories, products and product images (migration `0002`), fixed-price and auction listings with business rules, draft/active/archived lifecycle, seller ownership, image upload and management, public search/filter/sort/pagination, seller dashboard and product form, minimal login/register pages, demo seed/reset.
-- Tests: 278 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
+- Orders: persistent cart, Buy Now, checkout, auction-winner checkout, order history, simulated payment, stock reservation and release (migration `0004`), cart/orders pages and purchase controls.
+- Tests: 355 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
 
-**Planned, not implemented:** cart, buy-now, checkout, orders and payments, AI search and agents (Gemini, LangGraph), multi-process event delivery, admin UI for categories and role management, rate limiting, email verification and password reset.
+**Planned, not implemented:** a real payment gateway, AI search and agents (Gemini, LangGraph), multi-process event delivery, admin UI for categories and role management, rate limiting, email verification and password reset.
 
 ## Documentation
 

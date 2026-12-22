@@ -92,7 +92,7 @@ export function ProductForm({ product, categories, pending, onSubmit }: Props) {
     const submitter = (event.nativeEvent as SubmitEvent)
       .submitter as HTMLButtonElement | null
     const intent = (submitter?.value as SubmitIntent | undefined) ?? 'save'
-    const found = validate(values, intent === 'publish')
+    const found = validate(values, intent === 'publish', product?.stock)
     setErrors(found)
     if (Object.keys(found).length > 0) {
       requestAnimationFrame(() =>
@@ -100,7 +100,14 @@ export function ProductForm({ product, categories, pending, onSubmit }: Props) {
       )
       return
     }
-    onSubmit(toInput(values), intent, files)
+    const input = toInput(values)
+    // Orders change stock behind the form's back: send it only when the seller edited
+    // it, together with the value they saw, so the server can refuse a stale change.
+    if (product) {
+      if (values.stock === String(product.stock)) delete input.stock
+      else input.expected_stock = product.stock
+    }
+    onSubmit(input, intent, files)
   }
 
   function pickFiles(list: FileList | null) {

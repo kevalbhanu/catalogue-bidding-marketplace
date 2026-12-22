@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom'
 
 import { AuctionPanel } from '../components/AuctionPanel'
 import { ImageGallery } from '../components/ImageGallery'
+import { PurchasePanel } from '../components/PurchasePanel'
 import { useProduct } from '../hooks/useCatalogue'
 import { errorMessage, formatMoney } from '../utils/format'
 
@@ -52,12 +53,17 @@ export function ProductDetailPage() {
               {auction && <Gavel size={14} aria-hidden />}
               {auction ? 'Auction' : 'Fixed price'}
             </span>{' '}
-            <span className="badge badge-ok">Available</span>
+            <span className={product.stock > 0 || auction ? 'badge badge-ok' : 'badge'}>
+              {product.stock > 0 || auction ? 'Available' : 'Out of stock'}
+            </span>
           </p>
           {auction ? (
             <AuctionPanel productId={product.id} />
           ) : (
-            <p className="price price-large">{formatMoney(product.price, product.currency)}</p>
+            <>
+              <p className="price price-large">{formatMoney(product.price, product.currency)}</p>
+              <PurchasePanel product={product} />
+            </>
           )}
           <dl className="facts">
             <dt>In stock</dt>

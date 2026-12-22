@@ -46,7 +46,7 @@ No rate limiting or login lockout; no password reset/email verification; logout 
 * **Settlement latency:** up to one worker interval (default 5 s) after the end time; until then the page shows "Bidding has closed. Settling the result…".
 * The minimum bid also applies to the first bid (current price starts at the starting price), so the starting price itself is never an accepted bid.
 * Bidder names are masked first name + last initial; two bidders can look alike. The winner is not notified; there is no email.
-* Buy-now is displayed but not purchasable (checkout is not implemented). A settled auction does not create an order.
+* The auction `buy_now_price` is displayed only; it is not a purchase shortcut. A settled auction creates an order only when the winner chooses *Complete purchase*.
 * Bids cannot be retracted; a seller cannot cancel an auction that has bids except by archiving it (settlement still runs).
 * Offset pagination for bid history (see above).
 * Clock: all decisions use the application server's clock; the database server clock is not compared.
@@ -56,7 +56,7 @@ No rate limiting or login lockout; no password reset/email verification; logout 
 
 | Planned feature | Needs from the catalogue |
 |---|---|
-| Cart and orders | `stock` decrement to 0 (allowed by the DB check), `price`/`buy_now_price`, an `orders` table referencing products and users; `ON DELETE RESTRICT` already protects history. A settled auction with a winner (`auctions.winner_user_id`, `winning_bid_amount`) is the natural input for creating an order |
+| Cart and orders | Implemented; see the orders section below |
 | AI features | pgvector extension (already installed), an embedding column on `products`, description/specification text; `Category` for query filters |
 
 ## Suggested improvements (ordered by value)
@@ -69,3 +69,19 @@ No rate limiting or login lockout; no password reset/email verification; logout 
 7. Dedicated lightweight "session status" endpoint returning 200 for anonymous users.
 8. Shared event broker and a single scheduled worker so the auction engine can run on several processes.
 9. Frontend tests for `AuctionPanel` (countdown, bid validation, event-driven refetch) and a Playwright test of a two-browser bidding session.
+
+### Cart, checkout and orders
+
+* **Payment is a simulation.** No gateway, refunds, partial payments, receipts or webhooks. The `simulate` field is a test hook that must not exist in production.
+* **No expiry for unpaid orders.** An order awaiting payment holds its stock until paid or cancelled. Fix: a scheduled job that cancels stale orders using the same cancel service.
+* **Prices are live in the cart.** The cart does not warn that a price changed since the item was added; the buyer sees the current price and the order uses it. Fix: store the price at add time and show a change notice.
+* **Reservation is per order, not per cart.** Items in a cart are not held; a checkout can fail because someone else bought the last unit first.
+* **Auction winners** have no payment deadline and are not notified; an unpaid winner order can be cancelled and recreated indefinitely. Second-chance offers are not implemented.
+* **Single currency (INR).** Mixed-currency carts are impossible by constraint and rejected by a guard in the service.
+* **Not in scope:** shipping, addresses, taxes, discounts and coupons, seller-side order management, order history for sellers, email notifications, and admin order tools.
+* **Concurrency evidence:** race tests use up to eight concurrent clients against one PostgreSQL server in one process; there is no load test and no multi-process test.
+* **Idempotency:** keys are stored forever with the order. Buy Now requires one; cart checkout treats it as optional and is otherwise protected by the emptied cart. A key replays the original order even if that order has since been cancelled; a new attempt needs a new key.
+
+* **Stock edits are compare-and-set.** A change to `stock` must carry `expected_stock`; a mismatch is a 409, so a stale form cannot overwrite units sold or reserved since it loaded. The check compares values, so a stock that returned to the same number (sale then cancellation) is accepted, which is harmless. Product edits other than stock use last-write-wins on their own fields.
+* **Placing an order does not carry an expected total.** The checkout page shows the current total, but the order is created at the price read under the lock; if the price changed in between, the buyer sees the new total on the order page before paying and can cancel. Fix: an optional `expected_total` on checkout that rejects a mismatch.
+* **A sold-out listing stays ACTIVE** and visible with *Out of stock*. The seller can edit its other fields without restocking; setting stock needs a value of at least 1; re-publishing a zero-stock listing is refused.

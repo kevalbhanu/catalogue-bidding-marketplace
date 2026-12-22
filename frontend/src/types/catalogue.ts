@@ -98,7 +98,8 @@ export interface ProductInput {
   starting_price: string | null
   reserve_price: string | null
   buy_now_price: string | null
-  stock: number
+  stock?: number // omitted on edits when unchanged
+  expected_stock?: number // required with `stock` on edits: the stock the seller saw
   auction_start_at: string | null
   auction_end_at: string | null
 }

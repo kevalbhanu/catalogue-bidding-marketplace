@@ -70,6 +70,9 @@ class ProductUpdate(BaseModel):
     reserve_price: Money | None = Field(default=None, ge=0)
     buy_now_price: Money | None = Field(default=None, ge=0)
     stock: int | None = Field(default=None, ge=1, le=1_000_000)
+    # Orders change stock behind a seller's back, so a stock change is a compare-and-set:
+    # it applies only if the current stock still equals what the seller saw.
+    expected_stock: int | None = Field(default=None, ge=0, le=1_000_000)
     auction_start_at: AwareDatetime | None = None
     auction_end_at: AwareDatetime | None = None
 
@@ -77,6 +80,10 @@ class ProductUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _required_fields_not_null(self) -> "ProductUpdate":
+        if ("stock" in self.model_fields_set) != (
+            "expected_stock" in self.model_fields_set
+        ) or (self.stock is None) != (self.expected_stock is None):
+            raise ValueError("stock and expected_stock must be sent together")
         for field in (
             "title",
             "description",

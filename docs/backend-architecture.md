@@ -48,6 +48,8 @@ flowchart TD
 | Products | `modules/products/router.py` | `services/product_service.py` | `repositories/product_repository.py` | `schemas/product.py` | `models/product.py` |
 | Product images | `modules/products/images.py` | `services/image_service.py` | (uses product repository) | `schemas/product.py` | `models/product.py` (`ProductImage`) |
 | Auctions and bids | `modules/auctions/router.py` | `services/auction_service.py`, `services/auction_events.py` | `repositories/auction_repository.py` | `schemas/auction.py` | `models/auction.py` (`Auction`, `Bid`) |
+| Cart | `modules/cart/router.py` | `services/cart_service.py` | `repositories/order_repository.py` | `schemas/order.py` | `models/order.py` (`Cart`, `CartItem`) |
+| Checkout and orders | `modules/orders/router.py` | `services/order_service.py`, `services/payment_service.py`, `services/payment_provider.py` | `repositories/order_repository.py` | `schemas/order.py` | `models/order.py` (`Order`, `OrderItem`, `MockPayment`) |
 | Auction worker | – (started in `main.py` lifespan) | `workers/auction_worker.py` calling `auction_service.advance` | – | – | – |
 
 ## Cross-cutting pieces
@@ -124,3 +126,39 @@ An in-memory `Broadcaster` keeps a set of subscriptions per product. Each subscr
 ## Static files
 
 `main.py` mounts `StaticFiles` at `/uploads/products` pointing at `<UPLOAD_DIR>/products`. Because only that folder is mounted, nothing else in the upload directory is reachable, and Starlette rejects `..` path traversal.
+
+## Cart, checkout and orders
+
+### One rule set
+
+`cart_service.purchase_problem(product, quantity, buyer)` returns why a product cannot be bought (or nothing). The cart, Buy Now and checkout all call it, so the rules cannot drift apart: product is `ACTIVE` and fixed-price, its category is active, `stock >= quantity`, and the buyer is not the seller.
+
+### Checkout transaction (`order_service`)
+
+1. Lock the buyer's cart row (created on demand with `INSERT … ON CONFLICT DO NOTHING`, then `SELECT … FOR UPDATE`). This serialises a buyer's own double submits.
+2. If an `Idempotency-Key` was sent (always the case for Buy Now), look for an existing order with that key; return it if found. The lookup happens after the lock so racing retries line up.
+3. Lock all product rows in ascending id order (`FOR UPDATE`), reading fresh values.
+4. Validate every line; any failure raises and the transaction rolls back untouched.
+5. Deduct stock, insert the order with its snapshot lines, delete the cart lines, commit.
+
+Buy Now follows the same steps without a cart. Auction checkout locks the product and then the auction (the same order bidding and settlement use) and checks, in this order: settled (409), has a winner (409), caller is the winner (403), no live order for the auction (409), stock available (409).
+
+### Payment and cancellation
+
+`pay_order`, `cancel_order` and the payment-failure path lock the **order row first, then its products in ascending id order**. They act only on `PENDING_PAYMENT` orders, so a payment, a failed payment and a cancel racing each other end with exactly one winner and the stock is restored at most once. The simulated provider (`MockPaymentProvider.charge`) returns a result and an internal reference; swapping in a real provider would replace only that class.
+
+### Lock order
+
+Every code path takes locks in one global order: **cart → order → product (by id) → auction**. Bidding and settlement keep their existing product → auction order. A consistent order is what prevents deadlocks; two carts holding the same products in opposite order are covered by a test.
+
+### Errors
+
+`ForbiddenError` (403) was added to `core/errors.py` next to the existing domain errors; all new rules raise `DomainError` subclasses and the global handler renders them.
+
+### Idempotency details
+
+`Idempotency-Key` is unique per buyer in the database. Buy Now compares the stored order (product and quantity) with the new request and answers 409 on a mismatch; cart checkout answers 409 if the key matches an order but the cart is not empty. Two requests racing with one key but different products share no product lock, so the unique index stops the second and the service reports the same 409 instead of a server error.
+
+### Stock edits by sellers
+
+`update_product` locks the product row (the same lock checkout takes) and then, when the request changes `stock`, compares the current value with the required `expected_stock`; a difference raises 409 before anything is written. Requests that omit `stock` never write it (partial update via `exclude_unset`). Because the check runs under the row lock, a seller edit and a checkout racing each other either apply in sequence (the edit first, then the sale from the new stock) or the edit is refused. The lock order stays product, then auction (`sync_with_product`).

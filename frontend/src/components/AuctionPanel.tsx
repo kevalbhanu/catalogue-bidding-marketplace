@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 
 import { useAuth } from '../hooks/useAuth'
+import { WinnerCheckout } from './WinnerCheckout'
 import { useAuction, useAuctionEvents, useBids, useNow } from '../hooks/useAuction'
 import { catalogueKeys, useManagedProduct } from '../hooks/useCatalogue'
 import { placeBid } from '../services/auction'
@@ -253,6 +254,7 @@ export function AuctionPanel({ productId }: { productId: string }) {
         <dd>{formatDateTime(auction.auction_end_at)}</dd>
       </dl>
       <Result auction={auction} />
+      {auction.status === 'SETTLED' && <WinnerCheckout productId={productId} />}
       <BidForm auction={auction} productId={productId} />
       <h2>Bid history</h2>
       <BidHistory productId={productId} currency={auction.currency} />

@@ -14,10 +14,10 @@ The Catalogue Bidding Marketplace lets sellers list products either at a fixed p
 | Accounts and security | Registration, login, logout, JWT in an HttpOnly cookie, Argon2 password hashing, role-based access control, signed CSRF protection, migration `0001` | **Implemented** |
 | Catalogue | Categories; fixed-price and auction listings; draft/active/archived lifecycle; image upload and management; public search, filtering, sorting and pagination; seller dashboard and product form; demo data; migration `0002` | **Implemented** |
 | Auctions | Bid placement with a minimum increment, bid history, anti-sniping extension, reserve-price settlement by a background worker, Server-Sent Events, auction panel on the product page, INR pricing; migration `0003` | **Implemented** |
-| Orders | Cart, buy-now, checkout, orders, payments | **Planned** |
+| Orders | Persistent cart, Buy Now, cart checkout, auction-winner checkout, order history and details, simulated (mock) payment, stock reservation and release, idempotent checkout; migration `0004` | **Implemented** |
 | AI | Semantic search and assistants (Gemini, LangGraph, pgvector embeddings) | **Planned** |
 
-Placeholder packages `app/ai/*` and `app/modules/{bidding,cart,orders}` are empty. The dependencies `google-genai`, `langgraph` and the `pgvector` Python package are declared in `backend/pyproject.toml` but are not used by any code; `sse-starlette` serves the auction event stream. The `vector` PostgreSQL extension is installed by migration `0001`.
+The placeholder packages `app/ai/*` and `app/modules/bidding` are empty. The dependencies `google-genai`, `langgraph` and the `pgvector` Python package are declared in `backend/pyproject.toml` but are not used by any code; `sse-starlette` serves the auction event stream. The `vector` PostgreSQL extension is installed by migration `0001`.
 
 ## Runtime components
 

@@ -96,11 +96,11 @@ def _validate_product(product: Product) -> None:
     )
 
 
-def _validate_publishable(product: Product) -> None:
+def _validate_publishable(product: Product, *, require_stock: bool = True) -> None:
     _validate_product(product)
     if not product.category.is_active:
         raise DomainValidationError("Cannot publish into an inactive category")
-    if product.stock < 1:
+    if require_stock and product.stock < 1:
         raise DomainValidationError("Cannot publish a product without stock")
     if (
         product.listing_type is ListingType.AUCTION
@@ -228,6 +228,13 @@ async def update_product(
         user, await products.get(session, product_id, for_update=True)
     )
     changes: dict[str, Any] = data.model_dump(exclude_unset=True)
+    expected_stock = changes.pop("expected_stock", None)
+    if "stock" in changes and product.stock != expected_stock:
+        # Checked under the product row lock that checkout also takes.
+        raise ConflictError(
+            f"Stock changed to {product.stock} since you loaded this product. "
+            "Reload it and try again."
+        )
     new_status = changes.pop("status", None)
     await auction_service.guard_listing_edit(session, product, changes, new_status)
 
@@ -254,7 +261,9 @@ async def update_product(
         if "category_id" in changes:
             await session.flush()
             product = await _reload(session, product.id)
-        _validate_publishable(product)
+        # A sold-out listing (stock sold to buyers) stays editable; stock is only
+        # required when the seller touches it.
+        _validate_publishable(product, require_stock="stock" in changes)
 
     try:
         await session.flush()

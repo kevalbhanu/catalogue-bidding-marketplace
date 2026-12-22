@@ -211,3 +211,51 @@ async def make_auction(
         )
         await session.commit()
         return product.id
+
+
+# ---------------------------------------------------------------------- orders
+async def make_fixed(
+    session_maker: async_sessionmaker[AsyncSession],
+    seller_id: uuid.UUID,
+    category_id: uuid.UUID,
+    *,
+    title: str = "Lamp",
+    price: str = "100.00",
+    stock: int = 5,
+    status: ProductStatus = ProductStatus.ACTIVE,
+) -> uuid.UUID:
+    """Insert an ACTIVE fixed-price product with a chosen price and stock."""
+    async with session_maker() as session:
+        product = Product(
+            seller_id=seller_id,
+            category_id=category_id,
+            title=title,
+            slug=f"{title.lower().replace(' ', '-')}-{uuid.uuid4().hex[:8]}",
+            description="Description",
+            listing_type=ListingType.FIXED_PRICE,
+            status=status,
+            price=Decimal(price),
+            stock=stock,
+        )
+        session.add(product)
+        await session.commit()
+        return product.id
+
+
+async def set_product(
+    session_maker: async_sessionmaker[AsyncSession], product_id: uuid.UUID, **values
+) -> None:
+    async with session_maker() as session:
+        product = await session.get(Product, product_id)
+        for key, value in values.items():
+            setattr(product, key, value)
+        await session.commit()
+
+
+async def stock_of(
+    session_maker: async_sessionmaker[AsyncSession], product_id: uuid.UUID
+) -> int:
+    async with session_maker() as session:
+        product = await session.get(Product, product_id)
+        await session.refresh(product)
+        return product.stock

@@ -196,6 +196,56 @@ Indexes: `ix_bids_auction_id_created_at (auction_id, created_at DESC)` serves bi
 ### Why the transaction matters
 `current_price` and `bid_count` are denormalised for fast reads. They stay equal to what `bids` contains because every change happens in one transaction that holds `SELECT … FOR UPDATE` locks on the product and then the auction row. Tests assert `bid_count = count(bids)` and `current_price = max(bids.amount)` after racing bidders.
 
+## Order tables
+
+```
+users 1 ── 1 carts 1 ──< cart_items >── 1 products
+users 1 ──< orders 1 ──< order_items >── 0..1 products
+                orders 1 ── 0..1 mock_payments
+                orders >── 0..1 auctions
+```
+
+### `carts` and `cart_items`
+
+| Column | Notes |
+|---|---|
+| `carts.user_id` | unique, `ON DELETE CASCADE`: one cart per user, created on first use |
+| `cart_items.cart_id`, `product_id` | `ON DELETE CASCADE` both; `UNIQUE (cart_id, product_id)` (`uq_cart_items_cart_product`) so a product appears once per cart |
+| `cart_items.quantity` | CHECK `quantity > 0` |
+
+The cart stores **no price**. Prices and stock are read from `products` whenever the cart is shown or checked out.
+
+### `orders`
+
+| Column | Notes |
+|---|---|
+| `id`, `order_number` | UUID key; `order_number` is unique, `ORD-` plus 13 random base32 characters (not guessable, not sequential) |
+| `buyer_id` | FK `users`, `ON DELETE RESTRICT` |
+| `status` | `PENDING_PAYMENT`, `CONFIRMED`, `CANCELLED` (VARCHAR + CHECK) |
+| `payment_status` | `PENDING`, `SUCCEEDED`, `FAILED` |
+| `subtotal`, `total_amount` | `NUMERIC(12,2)`, CHECK `>= 0` |
+| `currency` | CHECK `currency = 'INR'` |
+| `auction_id` | nullable FK `auctions`, `ON DELETE SET NULL`; set only for auction-winner orders |
+| `idempotency_key` | nullable, up to 64 characters; `UNIQUE (buyer_id, idempotency_key)` |
+| `paid_at` | set only when the payment succeeded |
+
+Constraints worth knowing:
+
+* `ck_orders_status_matches_payment` makes contradictory states impossible even for code that bypasses the service: `CONFIRMED` if and only if `SUCCEEDED`; `PENDING_PAYMENT` requires `PENDING`; `paid_at` is present if and only if the payment succeeded.
+* `uq_orders_one_live_order_per_auction`: a **partial unique index** on `auction_id` where `auction_id IS NOT NULL AND status <> 'CANCELLED'`. An auction can have at most one live (pending or confirmed) order; after a cancellation or failed payment the winner may order again.
+
+### `order_items`
+
+Snapshot lines: `product_title_snapshot`, `quantity` (CHECK `> 0`), `unit_price` (CHECK `> 0`), `line_total` (CHECK `line_total = quantity * unit_price`), `currency`. `order_id` cascades; `seller_id` is `RESTRICT`; `product_id` is nullable with `ON DELETE SET NULL`, so deleting a product keeps the order history readable.
+
+### `mock_payments`
+
+`order_id` is **unique**: an order has at most one payment record. `provider_reference` (unique, internal), `amount`, `currency`, `status` (`SUCCEEDED` or `FAILED`; CHECK `status <> 'PENDING'`). No card or account data exists anywhere in the schema.
+
+### Stock
+
+`products.stock` (CHECK `stock >= 0`) is the only inventory counter. It is decremented when an order is created and incremented again, once, when that order is cancelled or its payment fails. All changes happen under a row lock on the product (see [backend-architecture.md](backend-architecture.md)).
+
 ## Effective price
 
 Filtering and sorting by price use `COALESCE(price, starting_price)`: the fixed price for fixed-price items, the starting price for auctions. This is the *listing* price used by catalogue search; the live price of an auction is `auctions.current_price`, shown on the product page.
@@ -207,6 +257,7 @@ Filtering and sorting by price use `COALESCE(price, starting_price)`: the fixed 
 | `0001` | `vector` extension, `roles`, `users`, `user_roles`, role seed | drops those tables; **keeps** the extension (cannot know whether this migration created it) |
 | `0002` | `categories`, `products`, `product_images`, all indexes and checks | drops only those three tables |
 | `0003` | `products.currency` (+ CHECK), `auctions`, `bids`, indexes, the immutability triggers (update and delete), and a **backfill**: one `auctions` row per existing auction product (`current_price` = `starting_price`, `bid_count` = 0, status `SCHEDULED`/`LIVE`/`ENDED` from the start and end times; never `SETTLED`: settlement is left to the settlement service) | drops the triggers and functions, `bids`, `auctions`, and the `currency` column; products, users, roles and the `vector` extension are untouched |
+| `0004` | `carts`, `cart_items`, `orders`, `order_items`, `mock_payments`, their indexes, CHECK constraints and the partial unique index on live auction orders | drops only those five tables (children first); auctions, bids, products, users, roles and the `vector` extension are untouched |
 
 Commands (from `backend/`):
 ```powershell

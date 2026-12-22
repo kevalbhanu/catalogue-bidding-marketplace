@@ -7,10 +7,10 @@ React 19 + TypeScript + Vite; Axios, TanStack Query v5, React Router v7, lucide-
 | Folder | Purpose |
 |---|---|
 | `pages/` | One component per route; compose hooks and components, hold page-level state |
-| `components/` | Reusable UI: `ProductCard`, `ProductFilters`, `Pagination`, `ImageGallery`, `ImageManager`, `ProductForm`, `RequireRole`, `AuctionPanel`, `ApiStatusBadge` |
-| `hooks/` | `useCatalogue.ts` (catalogue TanStack Query hooks + cache keys), `useAuction.ts` (auction and bid queries, the `EventSource` hook, a ticking clock), `useAuth.ts`, `useApiStatus.ts` |
+| `components/` | Reusable UI: `ProductCard`, `ProductFilters`, `Pagination`, `ImageGallery`, `ImageManager`, `ProductForm`, `RequireRole`, `AuctionPanel`, `PurchasePanel`, `WinnerCheckout`, `OrderStatusBadge`, `ApiStatusBadge` |
+| `hooks/` | `useCatalogue.ts` (catalogue TanStack Query hooks + cache keys), `useAuction.ts` (auction and bid queries, the `EventSource` hook, a ticking clock), `useOrders.ts` (cart, checkout, orders and payment queries/mutations and their cache keys), `useAuth.ts`, `useApiStatus.ts` |
 | `context/` | `AuthProvider` (state) and `auth-context.ts` (the context object — in its own file so React fast-refresh/lint rules hold) |
-| `services/` | The **only** place that calls the API: `api.ts` (Axios instance + CSRF interceptor), `auth.ts`, `catalogue.ts`, `auction.ts`, `health.ts` |
+| `services/` | The **only** place that calls the API: `api.ts` (Axios instance + CSRF interceptor), `auth.ts`, `catalogue.ts`, `auction.ts`, `orders.ts`, `health.ts` |
 | `types/` | TypeScript interfaces mirroring API payloads |
 | `utils/` | Pure helpers: `format.ts` (money/dates/errors/asset URLs), `productForm.ts` (form state, validation, payload builder) |
 | `layouts/` | `MainLayout` (header nav, footer) |
@@ -26,6 +26,10 @@ React 19 + TypeScript + Vite; Axios, TanStack Query v5, React Router v7, lucide-
 | `/seller/products` | `SellerProductsPage` | `RequireRole(SELLER, ADMIN)` |
 | `/seller/products/new` | `ProductFormPage` | same |
 | `/seller/products/:productId/edit` | `ProductFormPage` | same |
+| `/cart` | `CartPage` | `RequireRole(BUYER)` |
+| `/checkout` | `CheckoutPage` | same |
+| `/orders` | `OrdersPage` | same |
+| `/orders/:orderId` | `OrderDetailPage` | same |
 
 ## Data flow
 
@@ -80,3 +84,18 @@ No UI framework (none existed). Design tokens (`--accent`, `--border`, …) are 
 
 ## Money and dates in the UI
 Prices arrive as strings together with a `currency` field; `formatMoney(value, currency)` formats with `Intl.NumberFormat('en-IN', …)` using the currency the API returned (always INR today, enforced by a database CHECK; rupees with lakh/crore grouping). Price inputs are labelled "(INR)". Auction timestamps arrive as UTC ISO strings; `<input type="datetime-local">` values are converted with `toLocalInput`/`fromLocalInput` so sellers type local time and the API always receives UTC.
+
+## Cart, checkout and orders
+
+* **Navigation:** BUYER users see *Cart (n)* and *Orders* in the header; the count comes from the cart query.
+* **Product page:** for fixed-price listings `PurchasePanel` shows the quantity input with *Add to cart* and *Buy now*. Anonymous visitors see *Sign in to buy*; non-buyers, the listing's owner (found through the owner-only endpoint) and out-of-stock items get a message instead of controls. The stock badge reads *Out of stock* when `stock` is 0.
+* **Cart page:** quantity steppers, remove and clear; unavailable lines are highlighted with the server's reason, and checkout is disabled until they are fixed.
+* **Checkout page:** a read-only review. It generates one idempotency key per page visit, so a double click or a retry replays the same order. On success it navigates to the order.
+* **Order page:** shows the snapshot lines and the status. While the order awaits payment it offers the simulated payment (a succeed/fail choice, labelled as simulated) and *Cancel order*.
+* **Auctions:** once an auction is `SETTLED`, `WinnerCheckout` asks the server whether the signed-in buyer is the winner. Only then does it show the amount and *Complete purchase*; non-winners see nothing.
+* **Server is authoritative:** the UI sends product ids, quantities and the simulated outcome only. After any order mutation the cart, order list, product and auction-purchase queries are invalidated so stock and statuses are refetched.
+
+### Idempotency and stock in the UI
+
+* **Buy Now key:** `PurchasePanel` keeps one key per product-and-quantity attempt. It is reused while the outcome is unknown (double click, network error) and replaced when the quantity changes, after a final server answer (any HTTP error) and after success.
+* **Seller form:** stock is sent only when changed, together with `expected_stock` (the value loaded into the form). A 409 means the stock changed meanwhile; the seller reloads the product. A sold-out listing can be saved without touching stock.

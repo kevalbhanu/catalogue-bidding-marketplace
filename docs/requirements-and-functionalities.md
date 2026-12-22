@@ -96,4 +96,19 @@ Details: [authentication-and-security.md](authentication-and-security.md).
 
 ## Not implemented (do not claim these)
 
-🕓 Buy-now purchase (the buy-now price is displayed only), cart, checkout, orders, payments · 🕓 event delivery across several processes · 🕓 bid notifications by email · 🕓 Gemini, LangChain/LangGraph, AI search/assistant · 🕓 admin UI for categories (the API exists; there is no screen) · 🕓 password reset, email verification, rate limiting.
+🕓 a real payment gateway (payment is simulated), refunds, shipping and addresses, taxes and discounts, order expiry, seller order management · 🕓 the auction `buy_now_price` as a purchase shortcut (it is displayed only) · 🕓 event delivery across several processes · 🕓 bid notifications by email · 🕓 Gemini, LangChain/LangGraph, AI search/assistant · 🕓 admin UI for categories (the API exists; there is no screen) · 🕓 password reset, email verification, rate limiting.
+
+## Cart, checkout and orders
+
+* **Cart** (BUYER only): one persistent cart per user, stored in the database. It holds product ids and quantities only; prices are read live from the catalogue. Add, change quantity, remove and clear. Adding the same product again merges the quantity. Each line reports whether it can be bought now (`available`, `issue`); the cart is checkout-ready only when every line is.
+* **Purchasable products:** fixed-price, `ACTIVE`, in an active category, in stock, not owned by the buyer. Auction listings are never added to a cart or bought with Buy Now.
+* **Buy Now:** a single fixed-price product and quantity becomes an order directly, without touching the cart.
+* **Checkout:** converts the cart into one order. Every line is re-validated at that moment against current price, status and stock; one failing line rejects the whole checkout and nothing changes.
+* **Auction winner checkout:** the winner of a `SETTLED` auction with a winning bid can create an order for the winning amount (quantity 1). Everyone else is refused.
+* **Orders:** a buyer lists (paginated, newest first) and views only their own orders. Order lines are snapshots (title, unit price, quantity, line total) and do not change when the product changes or is deleted.
+* **Payment (simulated):** a buyer pays an order that is awaiting payment. There is no real gateway and no card data; the request names the outcome to simulate. Success confirms the order. Failure cancels it and returns the stock.
+* **Cancel:** a buyer can cancel an order that is still awaiting payment; the stock is returned.
+* **Stock:** reserved (deducted) when the order is created and returned exactly once if the order is cancelled or its payment fails.
+* **Money:** `Decimal` / `NUMERIC(12,2)` throughout, INR only. The server computes every price and total; clients cannot supply them.
+* **Retries:** Buy Now requires an `Idempotency-Key` header and cart checkout accepts one; a retry with the same key returns the original order instead of creating another, and reusing a key for a different request is refused (409).
+* **Frontend:** cart and order pages for BUYER users, purchase controls on the product page, and a winner-only "Complete purchase" action on settled auctions.
