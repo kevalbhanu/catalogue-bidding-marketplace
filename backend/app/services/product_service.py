@@ -21,6 +21,7 @@ from app.schemas.product import (
     ProductUpdate,
     SellerProductQuery,
 )
+from app.services import auction_service
 
 # Allowed status changes. Publishing (-> ACTIVE) is additionally validated.
 TRANSITIONS: dict[ProductStatus, set[ProductStatus]] = {
@@ -164,6 +165,7 @@ async def create_product(
     )
     _validate_product(product)
     await products.add(session, product)
+    await auction_service.sync_with_product(session, product)
     await session.commit()
     return await _reload(session, product.id)
 
@@ -227,6 +229,7 @@ async def update_product(
     )
     changes: dict[str, Any] = data.model_dump(exclude_unset=True)
     new_status = changes.pop("status", None)
+    await auction_service.guard_listing_edit(session, product, changes, new_status)
 
     if "category_id" in changes and changes["category_id"] != product.category_id:
         await _active_category(session, changes["category_id"])
@@ -254,6 +257,8 @@ async def update_product(
         _validate_publishable(product)
 
     try:
+        await session.flush()
+        await auction_service.sync_with_product(session, product)
         await session.commit()
     except IntegrityError:
         await session.rollback()

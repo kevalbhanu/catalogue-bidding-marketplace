@@ -15,6 +15,8 @@ export const catalogueKeys = {
   product: (id: string) => ['product', id] as const,
   seller: ['seller-products'] as const,
   managed: (id: string) => ['managed-product', id] as const,
+  auction: (id: string) => ['auction', id] as const,
+  bids: (id: string) => ['bids', id] as const,
 }
 
 export function useCategories() {

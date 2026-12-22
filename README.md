@@ -83,6 +83,7 @@ The backend and Docker Compose both read the **root** `.env` (never committed). 
 | `COOKIE_SECURE` | `true` in production (HTTPS). Default `false` for local HTTP |
 | `COOKIE_SAMESITE` | `lax` (default), `strict` or `none`. `none` requires `COOKIE_SECURE=true` |
 | `COOKIE_DOMAIN` | Optional cookie domain; leave empty for host-only cookies |
+| `AUCTION_MIN_BID_INCREMENT`, `AUCTION_ANTI_SNIPE_WINDOW_SECONDS`, `AUCTION_ANTI_SNIPE_EXTENSION_SECONDS`, `AUCTION_WORKER_INTERVAL_SECONDS` | Optional auction settings (defaults `1.00` INR, `120`, `120`, `5`). See [docs/deployment-and-configuration.md](docs/deployment-and-configuration.md) |
 | `UPLOAD_DIR`, `MAX_UPLOAD_BYTES`, `MAX_IMAGES_PER_PRODUCT` | Optional. Image storage folder (default `backend/uploads`, git-ignored), size limit (5 MiB) and per-product image cap (8) |
 | `TEST_DATABASE_URL` | URL of the separate test database; its name must end in `_test` |
 
@@ -161,7 +162,7 @@ Sellers create fixed-price or auction listings (draft → active → archived), 
 
 Frontend routes: `/products`, `/products/:productId`, `/login`, `/register`, `/seller/products`, `/seller/products/new`, `/seller/products/:productId/edit`.
 
-**Demo data** (33 products in 5 categories, deterministic IDs, no images):
+**Demo data** (33 catalogue products plus 6 demo auctions with bid history, in 5 categories, deterministic IDs, no images):
 
 ```powershell
 cd backend
@@ -170,7 +171,23 @@ uv run python -m app.db.demo seed                      # idempotent
 uv run python -m app.db.demo reset                     # deletes ONLY the demo seller's products
 uv run python -m app.db.demo grant-role you@example.com SELLER   # dev helper: make a registered user a seller
 ```
-The demo seller account is disabled (nobody can log in as it). To try the seller area: register in the UI, run `grant-role … SELLER`, sign in again.
+The demo seller and the three demo bidder accounts are disabled (nobody can log in as them); register your own account (it is a `BUYER`) to bid on the demo auctions. To try the seller area: register in the UI, run `grant-role … SELLER`, sign in again.
+
+## Auctions
+
+Auction listings run a complete bidding engine. All decisions (is a bid valid, who wins, is the auction settled) are made by the backend inside PostgreSQL transactions; the frontend only displays state.
+
+* **Bids:** `POST /api/products/{id}/bids` (BUYER, CSRF). The minimum bid is the current price plus `AUCTION_MIN_BID_INCREMENT`. Competing bids serialise on a `SELECT … FOR UPDATE` row lock.
+* **Anti-sniping:** a valid bid in the last `AUCTION_ANTI_SNIPE_WINDOW_SECONDS` extends the end time by `AUCTION_ANTI_SNIPE_EXTENSION_SECONDS`, in the same transaction.
+* **Settlement:** a background worker (started with the application) moves auctions through `SCHEDULED → LIVE → ENDED → SETTLED`. The highest bid wins if the reserve price is met; settlement is idempotent.
+* **Live updates:** `GET /api/products/{id}/auction/events` (Server-Sent Events). The product page subscribes with `EventSource` and refetches authoritative state on every event and every reconnect.
+* **Currency:** all prices are Indian rupees (INR), stored as `NUMERIC(12,2)`.
+* **Single process:** the worker and the event broadcaster live in memory, so run **one** application process. See [docs/known-limitations-and-future-improvements.md](docs/known-limitations-and-future-improvements.md).
+
+| Endpoint | Who |
+|---|---|
+| `GET /api/products/{id}/auction`, `GET /api/products/{id}/bids`, `GET /api/products/{id}/auction/events` | public |
+| `POST /api/products/{id}/bids` | BUYER (not the seller of that product) |
 
 ## Test database setup
 
@@ -202,10 +219,11 @@ npm run build
 **Implemented:**
 - Foundation: `GET /`, `GET /api/health`, async SQLAlchemy session, Docker Compose PostgreSQL + pgvector, landing page with API status.
 - Accounts: registration, login, logout, `/me`, JWT in an HttpOnly cookie, Argon2 hashing, role-based access control, signed session-bound CSRF protection, migration `0001`.
+- Auctions: bidding with a transactional minimum-increment rule, anti-sniping, reserve-price settlement by a background worker, bid history, Server-Sent Events, auction panel on the product page (migration `0003`), prices in INR.
 - Catalogue: categories, products and product images (migration `0002`), fixed-price and auction listings with business rules, draft/active/archived lifecycle, seller ownership, image upload and management, public search/filter/sort/pagination, seller dashboard and product form, minimal login/register pages, demo seed/reset.
-- Tests: 204 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
+- Tests: 278 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
 
-**Planned, not implemented:** bid placement and auction closing, ended-auction handling, cart, checkout, orders and payments, AI search and agents (Gemini, LangGraph), server-sent events, admin UI for categories and role management, rate limiting, email verification and password reset.
+**Planned, not implemented:** cart, buy-now, checkout, orders and payments, AI search and agents (Gemini, LangGraph), multi-process event delivery, admin UI for categories and role management, rate limiting, email verification and password reset.
 
 ## Documentation
 

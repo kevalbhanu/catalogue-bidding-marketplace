@@ -13,8 +13,8 @@ const STATUSES: ProductStatus[] = ['DRAFT', 'ACTIVE', 'ARCHIVED']
 
 function priceOf(product: ManageListItem): string {
   return product.listing_type === 'AUCTION'
-    ? `${formatMoney(product.starting_price)} start`
-    : formatMoney(product.price)
+    ? `${formatMoney(product.starting_price, product.currency)} start`
+    : formatMoney(product.price, product.currency)
 }
 
 export function SellerProductsPage() {

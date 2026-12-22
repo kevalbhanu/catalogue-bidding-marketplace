@@ -88,4 +88,60 @@ sequenceDiagram
 Admin creates/renames/deactivates categories. Deactivating hides the category and its products from the public catalogue and blocks new listings in it, but products stay visible to their sellers and admins (the edit page keeps showing the inactive category for that product). Deleting is refused while any product references the category (409).
 
 ## 7. Demo data
-`seed` → categories (idempotent insert by name) + a disabled Demo Seller + 33 products with deterministic IDs. `reset` → delete products of that seller only.
+`seed` → categories (idempotent insert by name) + a disabled Demo Seller + 33 products and 6 demo auctions (with three disabled demo bidder accounts and their bid history), all with deterministic IDs. `reset` → delete products of that seller only (auctions and bids cascade).
+
+## 8. Auction lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> SCHEDULED: auction row created with the product
+  SCHEDULED --> LIVE: start time reached
+  LIVE --> LIVE: valid bid (may extend the end time)
+  LIVE --> ENDED: latest end time reached
+  SCHEDULED --> ENDED: start and end already passed
+  ENDED --> SETTLED: settlement (once)
+  SETTLED --> [*]
+```
+The stored status is advanced by the worker (or by the first bid); the status returned to clients is always derived from the current time unless the auction is `SETTLED`.
+
+## 9. Buyer places a bid
+
+```mermaid
+sequenceDiagram
+  participant U as Buyer (browser)
+  participant API as FastAPI
+  participant DB as PostgreSQL
+  participant SSE as Other viewers (EventSource)
+  U->>API: POST /api/products/{id}/bids {"amount"} + cookie + X-CSRF-Token
+  API->>API: authenticate, BUYER role, CSRF, validate amount
+  API->>DB: lock product, lock auction (FOR UPDATE)
+  API->>API: live? not own listing? amount ≥ current + increment?
+  API->>DB: insert bid, update auction, extend end time if in window; COMMIT
+  API-->>U: 201 BidAccepted
+  API-)SSE: bid_placed (+ auction_extended) after commit
+  SSE->>API: refetch /auction and /bids
+```
+A rejected bid returns 409/422 and changes nothing. If two bids race, the second waits for the lock and is then judged against the first one's committed price.
+
+## 10. Settlement
+
+```mermaid
+sequenceDiagram
+  participant W as Worker (every 5 s)
+  participant DB as PostgreSQL
+  participant SSE as Viewers
+  W->>DB: candidates: unsettled auctions whose end/start time has passed (≤ 50)
+  loop each candidate
+    W->>DB: lock product and auction; re-check against the latest end time
+    alt already settled, or extended into the future
+      W->>DB: roll back, do nothing
+    else due
+      W->>DB: highest bid vs reserve → winner or none; status SETTLED; COMMIT
+      W-)SSE: auction_ended, auction_settled
+    end
+  end
+```
+Reserve not met, or no bids, still settles the auction, with no winner. The product page then shows the outcome ("Sold to … for …", "reserve price was not met", "no bids").
+
+## 11. Live updates in the browser
+The panel opens one `EventSource` to `/api/products/{id}/auction/events` (the initial queries run at mount). The server registers the subscriber immediately after it sends the response headers, and the browser's `onopen` (which fires after those headers) triggers a refetch, so anything committed before the subscription is in the refetched state and anything committed after it arrives as an event. This ordering also covers every reconnect, so no event replay is needed. On open (first connect or reconnect) and on every event the panel refetches `/auction` and `/bids`. If the connection drops, the browser retries automatically and the indicator shows "Live updates paused" meanwhile; the Refresh button works at any time.

@@ -7,8 +7,8 @@ Base URL (development): `http://localhost:8000`. Interactive docs: `/docs` (Swag
 * **Format:** JSON, except image upload (`multipart/form-data`).
 * **Authentication:** HttpOnly cookie `access_token` set by login. Send requests with credentials (`withCredentials: true` in Axios).
 * **CSRF:** every state-changing authenticated request (`POST`, `PUT`, `PATCH`, `DELETE` other than login/register) must carry header `X-CSRF-Token` equal to the `csrf_token` cookie. The frontend adds it automatically (`services/api.ts`). Check order: authentication (401) → role (403) → CSRF (403 `CSRF validation failed`).
-* **Errors:** domain errors are `{"detail": "<message>"}` with the status below. Request-validation errors (FastAPI/Pydantic) are `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` with status 422.
-* **Money:** decimal **strings** (`"99.50"`), 2 decimal places.
+* **Errors:** domain errors are `{"detail": "<message>"}` with the status below (a too-low bid adds `current_price` and `minimum_bid` beside `detail`). Request-validation errors (FastAPI/Pydantic) are `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` with status 422.
+* **Money:** decimal **strings** (`"99.50"`), 2 decimal places. Every amount is in Indian rupees; product and auction payloads carry `"currency": "INR"`.
 * **Timestamps:** ISO-8601 with offset (UTC). Request datetimes must include a timezone.
 * **IDs:** UUIDs. A malformed UUID in the path → 422.
 
@@ -17,7 +17,7 @@ Base URL (development): `http://localhost:8000`. Interactive docs: `/docs` (Swag
 | 401 | Not logged in / expired / revoked token |
 | 403 | Wrong role, or missing/invalid CSRF token |
 | 404 | Not found — **also** returned when a seller asks for another seller's product (so draft products cannot be discovered) |
-| 409 | Duplicate name/slug, category still has products, image limit reached |
+| 409 | Duplicate name/slug, category still has products, image limit reached; bidding: auction not live, own listing, bid below the minimum; auction edit once bids exist |
 | 413 | Image larger than the limit |
 | 415 | Unsupported or non-image upload |
 | 422 | Validation or business-rule failure |
@@ -86,6 +86,37 @@ Ordering always ends with the product `id` as a tie-breaker, so pages never over
 | PUT | `/api/products/{id}/images/order` | Body `{"image_ids":[...]}` — must list every image exactly once |
 | PUT | `/api/products/{id}/images/{image_id}/primary` | Make this image primary |
 | DELETE | `/api/products/{id}/images/{image_id}` | 204; removes row and file; promotes the next image if the primary was removed |
+
+### Auctions and bids
+
+An *auction product* is a product with `listing_type = AUCTION`. The product must be `ACTIVE` in an active category; otherwise these endpoints answer 404 (a fixed-price product answers 409 "This product is not an auction").
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/products/{id}/auction` | public | `AuctionInfo` (below) |
+| GET | `/api/products/{id}/bids` | public | `Page[Bid]`, newest first; `page` (default 1), `page_size` (1–100, default 10) |
+| POST | `/api/products/{id}/bids` | BUYER + CSRF | Place a bid. Body `{"amount": "250.00"}` only; 201 `BidAccepted` |
+| GET | `/api/products/{id}/auction/events` | public | Server-Sent Events stream (below) |
+
+**`AuctionInfo`:** `product_id`, `auction_id`, `status` (`SCHEDULED` \| `LIVE` \| `ENDED` \| `SETTLED`, derived from the clock for unsettled auctions), `currency`, `starting_price`, `current_price`, `minimum_next_bid` (current price + increment), `has_reserve_price` (the amount is never returned), `buy_now_price` (display only), `auction_start_at`, `auction_end_at` (the latest, possibly extended), `bid_count`, `outcome` (`NOT_SETTLED` \| `SOLD` \| `NO_BIDS` \| `RESERVE_NOT_MET`), `winner` (`{name, amount}` after settlement only; `null` otherwise) and `settled_at`.
+
+**`Bid`:** `id`, `amount`, `bidder_name` (masked: "Aarav S."), `created_at`. No email or user id is exposed.
+
+**`BidAccepted`:** `bid_id`, `product_id`, `auction_id`, `amount`, `bidder_name`, `created_at`, `current_price`, `currency`, `bid_count`, `auction_end_at`, `status`, `extended` (true when anti-sniping extended the end).
+
+| Situation | Response |
+|---|---|
+| anonymous | `401` |
+| signed in without `BUYER` | `403` |
+| missing/invalid CSRF token | `403 {"detail":"CSRF validation failed"}` |
+| unknown, inactive or archived product | `404 {"detail":"Product not found"}` |
+| fixed-price product | `409 {"detail":"This product is not an auction"}` |
+| auction scheduled / ended / settled | `409 {"detail":"The auction has not started yet"}` / `{"detail":"The auction has ended"}` |
+| bidder is the seller | `409 {"detail":"You cannot bid on your own listing"}` |
+| amount below current price + increment (also when another bid committed first) | `409 {"detail":"Bid must be at least 251.00","current_price":"250.00","minimum_bid":"251.00"}` |
+| zero, negative, non-numeric, more than two decimals, too large, extra body fields | `422` |
+
+**Event stream** (`text/event-stream`): each event has an `id`, an `event` name and a JSON `data` payload. Names: `auction_started`, `bid_placed`, `auction_extended`, `auction_ended`, `auction_settled`. Every payload contains `event_id`, `type`, `product_id`, `auction_id`, `currency`, `current_price`, `bid_count`, `auction_end_at`, `status` and `timestamp`; `bid_placed` adds `bid {id, amount, bidder_name, created_at}`; `auction_settled` adds `has_winner`, `winning_amount`, `winner_name` and `settled_at`. A heartbeat comment is sent every 15 seconds. Events are published only after the database commit. There is no replay: `Last-Event-ID` is not honoured, because events are held only in process memory; clients must refetch `/auction` and `/bids` after reconnecting. Unknown or inactive products answer 404 before the stream starts.
 
 ### Static files
 `GET /uploads/products/<uuid>.<jpg|png|webp>` — only this folder is exposed.
@@ -190,7 +221,7 @@ Fields set to `null` are cleared. The merged result is validated; a half-convert
     "id": "…", "title": "Smart LED Floor Lamp", "slug": "smart-led-floor-lamp-1a2b3c4d",
     "category": {"id": "…", "name": "Home & Garden", "slug": "home-garden"},
     "listing_type": "FIXED_PRICE", "price": "74.00", "starting_price": null,
-    "buy_now_price": null, "stock": 5, "auction_end_at": null,
+    "buy_now_price": null, "currency": "INR", "stock": 5, "auction_end_at": null,
     "created_at": "…", "primary_image_url": "/uploads/products/f43b….png"
   }],
   "total": 1, "page": 1, "page_size": 12, "total_pages": 1
@@ -202,6 +233,31 @@ Page past the end: `items: []` with the real `total` and `total_pages`.
 ### Public product detail
 
 `GET /api/products/{id}` — the card fields (except `primary_image_url`) plus `description`, `specifications`, `seller_name`, `has_reserve_price`, `auction_start_at`, `images[]`, `updated_at`. It deliberately **omits** `status`, `seller_id`, `reserve_price` and any seller email.
+
+### Place a bid
+
+`POST /api/products/{id}/bids` with header `X-CSRF-Token` and body `{"amount": "21500.00"}` →
+```json
+{
+  "bid_id": "…", "product_id": "…", "auction_id": "…", "amount": "21500.00",
+  "bidder_name": "Meera R.", "created_at": "2026-12-22T11:20:32.898112Z",
+  "current_price": "21500.00", "currency": "INR", "bid_count": 5,
+  "auction_end_at": "2026-12-22T17:19:25.124532Z", "status": "LIVE", "extended": false
+}
+```
+
+### Auction state
+
+`GET /api/products/{id}/auction`
+```json
+{
+  "product_id": "…", "auction_id": "…", "status": "SETTLED", "currency": "INR",
+  "starting_price": "1000.00", "current_price": "1001.00", "minimum_next_bid": "1002.00",
+  "has_reserve_price": true, "buy_now_price": null,
+  "auction_start_at": "…", "auction_end_at": "…", "bid_count": 1,
+  "outcome": "RESERVE_NOT_MET", "winner": null, "settled_at": "…"
+}
+```
 
 ### Image upload
 

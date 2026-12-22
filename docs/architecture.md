@@ -22,6 +22,7 @@ Summary (full ER diagram, constraints and indexes: [database-design.md](database
 users 1 ──< user_roles >── 1 roles
 categories 1 ──< products >── 1 users (seller)
 products 1 ──< product_images
+products 1 ──── 1 auctions 1 ──< bids >── 1 users (bidder)
 ```
 
 - `users`: `id` (UUID, generated in Python), `email` (unique, lowercase), `full_name`, `hashed_password`, `is_active`, `token_version`, `created_at`, `updated_at` (timestamptz, UTC).
@@ -83,7 +84,18 @@ Detailed documents: [database-design.md](database-design.md), [backend-architect
 * **Search:** `ILIKE` with escaped wildcards, filters on category/type/price (`COALESCE(price, starting_price)`), five sort modes, SQL pagination with an `id` tie-breaker.
 * **Frontend:** TanStack Query for server state, filters in the URL, `AuthProvider` + `RequireRole` for the seller area, one Axios client with a CSRF interceptor.
 
-## 9. Technology stack
+## 9. Auction engine
+
+Detailed documents: [backend-architecture.md](backend-architecture.md) (bid flow), [database-design.md](database-design.md), [application-workflows.md](application-workflows.md).
+
+* **State:** `auctions` (one row per auction product: status, current price, bid count, winner) and `bids` (immutable accepted bids). The product keeps `auction_start_at`/`auction_end_at`, so there is one authoritative end time that anti-sniping extends.
+* **Consistency:** every bid, extension and settlement locks the product row and then its auction row (`SELECT … FOR UPDATE`) in one transaction. The same lock order is used everywhere, so competing operations serialise and cannot deadlock. Nothing relies on in-process locks.
+* **Time:** the clock is read after the lock is acquired, so a bid that waited is judged against the committed (possibly extended) end time.
+* **Settlement:** a background `asyncio` task polls for due auctions, but each candidate is re-checked under row locks. Settlement is idempotent.
+* **Realtime:** Server-Sent Events from an in-memory broadcaster. Events are published only after the transaction commits and carry no private data. The browser treats events as a prompt to refetch authoritative state.
+* **Single process:** the worker and the broadcaster are in-process. Several workers or replicas need a shared broker for events and a coordinated worker; see [known-limitations-and-future-improvements.md](known-limitations-and-future-improvements.md).
+
+## 10. Technology stack
 
 Versions are the installed versions from `backend/uv.lock` and `frontend/package-lock.json`.
 
@@ -106,9 +118,10 @@ Versions are the installed versions from `backend/uv.lock` and `frontend/package
 | | Vite / TypeScript | 8.4.5 / 7.1.2 | Build and type checking |
 | Database | PostgreSQL + pgvector | 16 (`pgvector/pgvector:pg16`) | Persistence |
 | Tooling | uv, npm, pytest 9.2.0, pytest-asyncio 1.5.0, httpx 0.29.0, ruff 0.17.8, oxlint 1.99.0 | | Dependency management, tests, lint |
-| Declared, unused | google-genai 3.12.0, langgraph 1.3.5, sse-starlette 4.0.1, pgvector 0.5.1 | | Reserved for planned features |
+| Realtime | sse-starlette 4.0.1 | | Server-Sent Events for live auctions |
+| Declared, unused | google-genai 3.12.0, langgraph 1.3.5, pgvector 0.5.1 | | Reserved for planned features |
 
-## 10. Key design decisions
+## 11. Key design decisions
 
 | Decision | Reason |
 |---|---|
@@ -128,3 +141,8 @@ Versions are the installed versions from `backend/uv.lock` and `frontend/package
 | Row lock (`FOR UPDATE`) for image operations | Serialises concurrent image changes on one product |
 | TanStack Query for server state; filters in the URL | Cache invalidation after writes; shareable, bookmarkable views |
 | Tests on an isolated PostgreSQL database | Constraint, index and SQL behaviour match production |
+| Row locks (product, then auction) for bids, extensions and settlement | The database serialises competing writers; correct across connections and restarts |
+| Anti-sniping inside the bid transaction | The extension and the accepted bid commit or fail together |
+| Events published only after commit; clients refetch on every event | A rejected or rolled-back bid is never announced; the UI cannot drift from the database |
+| SSE instead of WebSockets | One-way server push over plain HTTP, automatic browser reconnection, works with the existing cookie model |
+| One currency (INR) enforced by a `CHECK` constraint | No ambiguous amounts; conversion is out of scope |

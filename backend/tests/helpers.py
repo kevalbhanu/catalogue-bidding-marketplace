@@ -8,7 +8,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, hash_password
-from app.models import Category, ListingType, Product, ProductStatus, RoleName
+from app.models import (
+    Auction,
+    AuctionStatus,
+    Category,
+    ListingType,
+    Product,
+    ProductStatus,
+    RoleName,
+)
 from app.repositories import user_repository as users
 
 PASSWORD = "CorrectHorse-9"
@@ -21,13 +29,14 @@ async def create_user(
     *,
     is_active: bool = True,
     password: str = PASSWORD,
+    full_name: str = "Test User",
 ):
     """Insert a user directly (trusted code path), bypassing the public API."""
     async with session_maker() as session:
         user = await users.create_user(
             session,
             email=email,
-            full_name="Test User",
+            full_name=full_name,
             hashed_password=hash_password(password),
         )
         user.is_active = is_active
@@ -150,3 +159,55 @@ async def insert_product(
         session.add(product)
         await session.commit()
         return product
+
+
+# -------------------------------------------------------------------- auctions
+async def make_auction(
+    session_maker: async_sessionmaker[AsyncSession],
+    seller_id: uuid.UUID,
+    category_id: uuid.UUID,
+    *,
+    title: str = "Auction item",
+    starting: str = "100.00",
+    reserve: str | None = None,
+    buy_now: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    status: ProductStatus = ProductStatus.ACTIVE,
+) -> uuid.UUID:
+    """Insert an auction product plus its auction row; live for the next hour by default."""
+    now = datetime.now(UTC)
+    start = start or now - timedelta(hours=1)
+    end = end or now + timedelta(hours=1)
+    async with session_maker() as session:
+        product = Product(
+            seller_id=seller_id,
+            category_id=category_id,
+            title=title,
+            slug=f"{title.lower().replace(' ', '-')}-{uuid.uuid4().hex[:8]}",
+            description="Description",
+            listing_type=ListingType.AUCTION,
+            status=status,
+            starting_price=Decimal(starting),
+            reserve_price=Decimal(reserve) if reserve else None,
+            buy_now_price=Decimal(buy_now) if buy_now else None,
+            stock=1,
+            auction_start_at=start,
+            auction_end_at=end,
+        )
+        session.add(product)
+        await session.flush()
+        stored = (
+            AuctionStatus.SCHEDULED
+            if now < start
+            else AuctionStatus.LIVE
+            if now < end
+            else AuctionStatus.ENDED
+        )
+        session.add(
+            Auction(
+                product_id=product.id, status=stored, current_price=Decimal(starting)
+            )
+        )
+        await session.commit()
+        return product.id

@@ -35,10 +35,10 @@ export function ProductCard({ product }: { product: ProductListItem }) {
           {auction ? (
             <>
               <small>Starting at </small>
-              {formatMoney(product.starting_price)}
+              {formatMoney(product.starting_price, product.currency)}
             </>
           ) : (
-            formatMoney(product.price)
+            formatMoney(product.price, product.currency)
           )}
         </p>
       </div>

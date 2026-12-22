@@ -110,6 +110,7 @@ class _ProductBase(BaseModel):
     price: Money | None
     starting_price: Money | None
     buy_now_price: Money | None
+    currency: str
     stock: int
     auction_end_at: datetime | None
     created_at: datetime

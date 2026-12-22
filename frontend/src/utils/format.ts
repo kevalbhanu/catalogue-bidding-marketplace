@@ -9,13 +9,17 @@ export function assetUrl(path: string | null): string | null {
   return path ? `${API_ORIGIN}${path}` : null
 }
 
-const money = new Intl.NumberFormat(undefined, {
-  style: 'currency',
-  currency: 'USD', // single-currency MVP
-})
+// The API returns the currency (always INR today); en-IN gives lakh/crore grouping.
+const formatters = new Map<string, Intl.NumberFormat>()
 
-export function formatMoney(value: string | null): string {
-  return value === null ? '—' : money.format(Number(value))
+export function formatMoney(value: string | null, currency = 'INR'): string {
+  if (value === null) return '—'
+  let money = formatters.get(currency)
+  if (!money) {
+    money = new Intl.NumberFormat('en-IN', { style: 'currency', currency })
+    formatters.set(currency, money)
+  }
+  return money.format(Number(value))
 }
 
 export function formatDateTime(iso: string | null): string {
@@ -75,4 +79,27 @@ export function errorMessage(error: unknown): string {
     return `Request failed (${status})`
   }
   return error instanceof Error ? error.message : 'Something went wrong'
+}
+
+/** "2d 3h 04m 05s" style countdown; the server, not this, decides when bidding stops. */
+export function countdown(ms: number): string {
+  if (ms <= 0) return '0s'
+  const total = Math.floor(ms / 1000)
+  const days = Math.floor(total / 86_400)
+  const hours = Math.floor((total % 86_400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  const parts = [
+    days ? `${days}d` : '',
+    days || hours ? `${hours}h` : '',
+    days || hours || minutes ? `${String(minutes).padStart(2, '0')}m` : '',
+    `${String(seconds).padStart(2, '0')}s`,
+  ]
+  return parts.filter(Boolean).join(' ')
+}
+
+/** Rupees as whole paise from "123.45" typed text; null when not a valid amount. */
+export function toPaise(value: string): number | null {
+  const match = /^(\d{1,10})(?:\.(\d{1,2}))?$/.exec(value.trim())
+  return match ? Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0')) : null
 }

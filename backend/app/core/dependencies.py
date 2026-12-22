@@ -78,6 +78,7 @@ async def verify_csrf(
 # Role + CSRF aliases for routers. Declare the role alias BEFORE CsrfProtected in a
 # route signature so anonymous callers get 401 and wrong roles 403 before CSRF runs.
 AdminUser = Annotated[User, Depends(require_roles("ADMIN"))]
+BuyerUser = Annotated[User, Depends(require_roles("BUYER"))]
 SellerUser = Annotated[User, Depends(require_roles("SELLER"))]
 SellerOrAdminUser = Annotated[User, Depends(require_roles("SELLER", "ADMIN"))]
 CsrfProtected = Annotated[None, Depends(verify_csrf)]

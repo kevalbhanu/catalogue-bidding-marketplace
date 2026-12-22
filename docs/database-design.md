@@ -1,6 +1,6 @@
 # Database design
 
-PostgreSQL 16 with the `vector` extension. Schema is managed only through Alembic (`backend/migrations/versions`). Current head: **`0002`**.
+PostgreSQL 16 with the `vector` extension. Schema is managed only through Alembic (`backend/migrations/versions`). Current head: **`0003`**.
 
 ## Entity-relationship diagram
 
@@ -11,6 +11,10 @@ erDiagram
   users ||--o{ products : sells
   categories ||--o{ products : classifies
   products ||--o{ product_images : has
+  products ||--o| auctions : runs
+  auctions ||--o{ bids : receives
+  users ||--o{ bids : places
+  users ||--o{ auctions : wins
 
   users {
     uuid id PK
@@ -50,6 +54,7 @@ erDiagram
     jsonb specifications
     varchar listing_type
     varchar status
+    varchar currency
     numeric price
     numeric starting_price
     numeric reserve_price
@@ -66,6 +71,25 @@ erDiagram
     varchar image_url
     int display_order
     bool is_primary
+    timestamptz created_at
+  }
+  auctions {
+    uuid id PK
+    uuid product_id FK, UK
+    varchar status
+    numeric current_price
+    int bid_count
+    uuid winner_user_id FK
+    numeric winning_bid_amount
+    timestamptz settled_at
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  bids {
+    uuid id PK
+    uuid auction_id FK
+    uuid bidder_id FK
+    numeric amount
     timestamptz created_at
   }
 ```
@@ -101,6 +125,7 @@ erDiagram
 | `status` | varchar(20) + CHECK | `DRAFT` (default), `ACTIVE`, `ARCHIVED` |
 | `price`, `starting_price`, `reserve_price`, `buy_now_price` | **numeric(12,2)** null | exact decimal arithmetic; never float |
 | `stock` | integer | NOT NULL |
+| `currency` | varchar(3) | NOT NULL, default `'INR'`, `CHECK currency = 'INR'` (single-currency marketplace) |
 | `auction_start_at`, `auction_end_at` | timestamptz null | always stored/served in UTC |
 
 **Enums as VARCHAR + CHECK** (not native PostgreSQL `ENUM`): adding/removing a type never needs `CREATE TYPE`/`DROP TYPE` in migrations, and downgrades cannot leave shared types behind.
@@ -128,9 +153,52 @@ Search uses `ILIKE '%term%'` on title/description, which cannot use a normal B-t
 | `display_order` | 0-based; the ORM relationship orders by `(display_order, created_at)` |
 | `is_primary` | `uq_product_images_one_primary`: **partial unique index** on `(product_id) WHERE is_primary` → at most one primary per product, enforced by PostgreSQL |
 
+## Auction tables
+
+The product keeps the schedule (`auction_start_at`, `auction_end_at`) and ownership (`seller_id`); these are the only copies, and anti-sniping updates `products.auction_end_at`. `auctions` holds only running state.
+
+### `auctions`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid PK | generated in Python |
+| `product_id` | uuid FK → `products.id` **ON DELETE CASCADE**, unique (`uq_auctions_product_id`) | one auction per product; cascade exists so removing demo products removes their auctions |
+| `status` | varchar(20) + CHECK (`ck_auctions_status`) | `SCHEDULED`, `LIVE`, `ENDED`, `SETTLED`; indexed (`ix_auctions_status`) |
+| `current_price` | numeric(12,2) | starts at the product's `starting_price`; becomes the latest accepted bid |
+| `bid_count` | integer | number of accepted bids |
+| `winner_user_id` | uuid null FK → `users.id` **ON DELETE RESTRICT** | set only at settlement |
+| `winning_bid_amount` | numeric(12,2) null | set only at settlement |
+| `settled_at` | timestamptz null | set only at settlement |
+| `created_at`, `updated_at` | timestamptz | |
+
+| CHECK | Rule |
+|---|---|
+| `ck_auctions_bid_count_non_negative` | `bid_count >= 0` |
+| `ck_auctions_current_price_non_negative` | `current_price >= 0` |
+| `ck_auctions_winner_and_amount_together` | `(winner_user_id IS NULL) = (winning_bid_amount IS NULL)` |
+| `ck_auctions_settled_requires_timestamp` | `SETTLED` implies `settled_at IS NOT NULL` |
+| `ck_auctions_result_only_when_settled` | not `SETTLED` implies no `settled_at` and no winner |
+
+An auction with no qualifying winner is still `SETTLED`, with a null winner and amount.
+
+### `bids`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid PK | |
+| `auction_id` | uuid FK → `auctions.id` ON DELETE CASCADE | |
+| `bidder_id` | uuid FK → `users.id` **ON DELETE RESTRICT** | a bidder with bids cannot be deleted |
+| `amount` | numeric(12,2), `CHECK amount > 0` | |
+| `created_at` | timestamptz | UTC, set when the bid is accepted |
+
+Indexes: `ix_bids_auction_id_created_at (auction_id, created_at DESC)` serves bid history; `ix_bids_bidder_id_created_at (bidder_id, created_at DESC)` serves a bidder's history.
+
+**Immutability:** a `BEFORE UPDATE` trigger (`bids_immutable`, function `bids_reject_update`) and a `BEFORE DELETE` trigger (`bids_no_delete`, function `bids_reject_delete`) raise `bids are immutable`. The delete trigger lets a row go only when its auction no longer exists, which is the situation during `ON DELETE CASCADE` (removing a product removes its auction and bids). `TRUNCATE` is not guarded (maintenance operation). The application has no code path that updates or deletes a bid.
+
+### Why the transaction matters
+`current_price` and `bid_count` are denormalised for fast reads. They stay equal to what `bids` contains because every change happens in one transaction that holds `SELECT … FOR UPDATE` locks on the product and then the auction row. Tests assert `bid_count = count(bids)` and `current_price = max(bids.amount)` after racing bidders.
+
 ## Effective price
 
-Filtering and sorting by price use `COALESCE(price, starting_price)`: the fixed price for fixed-price items, the starting price for auctions. (There is no current-bid price yet because bidding is not implemented.)
+Filtering and sorting by price use `COALESCE(price, starting_price)`: the fixed price for fixed-price items, the starting price for auctions. This is the *listing* price used by catalogue search; the live price of an auction is `auctions.current_price`, shown on the product page.
 
 ## Migrations
 
@@ -138,6 +206,7 @@ Filtering and sorting by price use `COALESCE(price, starting_price)`: the fixed 
 |---|---|---|
 | `0001` | `vector` extension, `roles`, `users`, `user_roles`, role seed | drops those tables; **keeps** the extension (cannot know whether this migration created it) |
 | `0002` | `categories`, `products`, `product_images`, all indexes and checks | drops only those three tables |
+| `0003` | `products.currency` (+ CHECK), `auctions`, `bids`, indexes, the immutability triggers (update and delete), and a **backfill**: one `auctions` row per existing auction product (`current_price` = `starting_price`, `bid_count` = 0, status `SCHEDULED`/`LIVE`/`ENDED` from the start and end times; never `SETTLED`: settlement is left to the settlement service) | drops the triggers and functions, `bids`, `auctions`, and the `currency` column; products, users, roles and the `vector` extension are untouched |
 
 Commands (from `backend/`):
 ```powershell
@@ -149,4 +218,4 @@ Downgrades are exercised only on the isolated `marketplace_test` database (`test
 
 ## Demo data
 
-Not part of migrations (so production never receives demo rows). `python -m app.db.demo seed` inserts 5 categories and 33 products owned by an **inactive** "Demo Seller" account (random discarded password, cannot log in). IDs are `uuid5` of fixed names, so re-running is idempotent. `reset` deletes only that account's products.
+Not part of migrations (so production never receives demo rows). `python -m app.db.demo seed` inserts 5 categories, 33 catalogue products and 6 demo auctions owned by an **inactive** "Demo Seller" account, plus three inactive demo bidder accounts that own the demo bid history (random discarded passwords; nobody can log in as them). The demo auctions cover live (reserve met, no reserve, no bids yet), scheduled and ended (reserve met / reserve not met) cases. Ended demo auctions are left `ENDED`; the worker settles them like any other auction. IDs are `uuid5` of fixed names, so re-running is idempotent. `reset` deletes only the demo seller's products (their auctions and bids cascade); the demo bidder accounts remain.

@@ -23,7 +23,7 @@ npm run lint
 npm run build
 ```
 
-## Automated coverage (204 tests)
+## Automated coverage (278 tests)
 
 Counts come from `pytest --collect-only`; parametrised cases are counted individually.
 
@@ -33,22 +33,40 @@ Counts come from `pytest --collect-only`; parametrised cases are counted individ
 | `test_security.py` | 21 | Argon2 hashing and salts; JWT round trip and unique `jti`; rejection of empty, malformed, expired, wrongly signed, HS512, bad `sub`, string/boolean `ver` tokens; each missing required claim; `alg=none`; settings validation (`SameSite=none` needs secure cookies, unsupported `SameSite`, short secret not echoed) |
 | `test_auth.py` | 47 | Register/login/me/logout; cookie attributes and configuration; generic 401; inactive and outdated-token users; concurrent duplicate registration; privileged roles cannot be requested; CSRF endpoint and logout CSRF; planted cookie/header pair and cross-session tokens rejected; CSRF token unit tests (round trip, `jti` binding, expiry, tampering); CORS for the frontend origin |
 | `test_roles.py` | 8 | `require_roles` 401 vs 403, any-of semantics, idempotent assign/remove, cascade on user deletion |
-| `test_migrations.py` | 9 | Upgrade on an empty database; downgrade keeps the `vector` extension and is repeatable; role seeding idempotent; unique email; duplicate role assignment; multiple roles; pgvector available; catalogue downgrade removes only catalogue tables; the database rejects 7 kinds of inconsistent product rows and accepts a valid one |
+| `test_migrations.py` | 10 | Upgrade on an empty database; downgrade keeps the `vector` extension and is repeatable; role seeding idempotent; unique email; duplicate role assignment; multiple roles; pgvector available; catalogue downgrade removes only catalogue tables; the database rejects 7 kinds of inconsistent product rows and accepts a valid one; the `0003` migration backfills auctions for existing auction products (scheduled, live and ended, never settled), downgrades without touching products, users, roles or the `vector` extension, and upgrades again |
 | `test_categories.py` | 11 | Public vs admin lists, slug generation/normalisation, duplicate name/slug, update uniqueness, non-admins rejected, CSRF required, deletion rules |
 | `test_products.py` | 49 | Draft creation for both listing types; 30 parametrised invalid payloads (19 fixed-price, 11 auction); unknown/inactive categories; buyer/anonymous rejected; CSRF; `seller_id` from the session; update, publish and listing-type switching; publish validation; status transitions; archive via `DELETE`; ownership (404), buyer rejection, admin override; seller dashboard filter; public visibility (drafts, archived, inactive categories); public detail does not leak private data |
 | `test_search.py` | 29 | Title/description search (case-insensitive), literal `%`/`_`, SQL-injection string; category, listing-type and price filters; combined filters; sort modes; ending-soon; pagination metadata and boundaries; no overlap between pages; stable ordering on ties; empty results; 14 invalid query strings; list items expose card fields only |
 | `test_images.py` | 23 | PNG/JPEG/WebP storage and serving; server-generated filename ignores a hostile client filename; only the product upload folder is served (a traversal request is 404); unsupported declared type; non-image content (text, HTML, empty, truncated headers); oversize; count limit; primary handling; reorder; delete removes row and file; ownership/admin; CSRF and authentication; file removed when the commit fails; primary image shown in catalogue cards; `detect_image_type` unit test |
-| `test_demo_seed.py` | 3 | Seeding is deterministic and idempotent; reset removes only demo products; the demo seller account is disabled |
+| `test_demo_seed.py` | 3 | Seeding (33 products and 6 demo auctions) is deterministic and idempotent; reset removes only demo products; the demo seller account is disabled |
+
+| `test_auctions.py` | 9 | Public auction info (INR, reserve hidden, no private data); status follows the clock; 404/409 for missing, draft and fixed-price products on all three public endpoints; the auction row is created with the product and follows edits (price sync, removal when the listing becomes fixed-price); pricing is frozen once bids exist; bid history is public, paginated, newest first and masked; database CHECK constraints, the one-auction-per-product rule, the bid-immutability trigger (UPDATE and direct DELETE rejected; deleting the product cascades), and an ADMIN cannot change a frozen auction |
+| `test_bidding.py` | 26 | Accepted bid updates price/count and returns public data only; minimum-increment boundary (below, equal, above); 10 malformed bodies (zero, negative, text, three decimals, huge, `NaN`, null, missing, forbidden extra fields, overflow); 401/403 role/403 CSRF; seller cannot bid; scheduled, ended and settled auctions reject; archived, missing and fixed-price products; legacy auction rows get an auction row on first use; failed bids leave nothing behind; anti-sniping boundaries: just outside the window, exactly on it, inside it, repeated extensions, bid after the extended end, rejected bids never extend, client cannot control the extension |
+| `test_auction_concurrency.py` | 7 | Real concurrent requests on separate database connections: two users with the same amount (exactly one wins), two users with different amounts, eight racing bidders, a lower bid waiting on the row lock while a higher one commits, a bid racing settlement (settlement first, bid rejected), a bid racing settlement (bid first: extends and settlement is deferred), and rollback on a failed commit. Invariants checked after each race: `bid_count` equals the number of bids, `current_price` equals the highest bid, every accepted bid beat the previous by the increment |
+| `test_settlement.py` | 17 | No bids; highest bid wins; reserve rule (not met, met exactly, exceeded, no bids); public outcome and winner after settlement; idempotency; six concurrent settlements settle once; an unfinished auction is not settled; an extended auction settles only after its new end; `ENDED` then `SETTLED` (restart path); worker iteration starts, ends and settles; a failing auction is logged and retried while others proceed; bounded batches; worker start/stop without duplicate tasks |
+| `test_auction_events.py` | 14 | Broadcaster routing, multiple subscribers, cleanup, bounded queue drops a slow subscriber; a bid event is delivered after commit with no private data; a rejected bid and a failed commit publish nothing; extension and settlement events; an edited schedule still yields `auction_started`; an event committed right after the response headers (the moment `onopen` fires) is delivered; bid responses and events carry the currency; the real ASGI stream delivers events, sends heartbeats, ignores other auctions, removes the subscription on disconnect and holds no database connection |
 
 ## Not covered by automated tests
 * **Frontend:** there are no unit or end-to-end tests. The frontend is type-checked (`tsc -b` in the build) and linted (oxlint). Adding Vitest and Testing Library is listed under improvements.
-* **Concurrency and load:** the row-lock behaviour is a design decision, not stress-tested.
+* **Load:** the concurrency tests race at most eight bidders; there is no load or soak testing, and no test with several application processes (the worker and broadcaster are single-process by design).
+* **Browser event streams:** the SSE tests drive the ASGI application directly; `EventSource` reconnection after a network drop was not tested.
 * **Image decoding:** content is verified by signature and structure only; pixel data is not decoded.
 
 ## Manual browser verification
 A single manual session exercised the application in a browser with the development servers running. It is **not** part of the automated suite and has not been repeated for every change. It covered: the catalogue grid and URL-driven filters; the anonymous redirect from `/seller/products` to `/login`; sign-in; client-side validation messages on an empty product form; creating, uploading a PNG for, and publishing a fixed-price product; the public detail page showing the uploaded image; the edit page's image manager; and rejection of a fake image with a visible error message.
 
-Not exercised in a browser: the auction form, image reorder/primary/delete controls, the archive confirmation dialog, and small-screen layouts. Those paths are covered only by the API tests (backend behaviour) and by type checking.
+Not exercised in a browser during that session: the product form's auction fields, image reorder/primary/delete controls, the archive confirmation dialog and small-screen layouts.
+
+A second manual session exercised the auction features against the development database with both servers running (desktop width unless noted):
+* INR formatting on the catalogue and detail pages; the auction panel with status, current price, countdown and bid history;
+* signing in as a newly registered buyer; client-side rejection of a too-low bid and of a three-decimal amount; a valid bid placed through the form (price, count and history updated);
+* a second bidder's bid placed through the API while the page was open: the page updated by itself (no reload), with "Live updates on" displayed;
+* anti-sniping: a bid inside the final two minutes raised the remaining time above two minutes;
+* settlement seen live: when the extended end passed, the panel changed to *Settled* with "reserve price was not met" without a reload;
+* anonymous visitor sees "Sign in to place a bid", and after signing in is returned to the product; the seller of a listing sees "This is your own listing";
+* a 375 px wide viewport for the top of the panel.
+
+Not exercised in a browser: the server's too-low message in the form (the client check intercepted those inputs), a *Sold to …* result, a scheduled auction page, `EventSource` reconnection after the server was stopped, the lower half of the panel (history table) at mobile width, and the INR labels on the product form.
 
 ## Adding a test
 ```python

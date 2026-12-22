@@ -1,10 +1,11 @@
-import { ArrowLeft, Clock, Gavel, PackageX } from 'lucide-react'
+import { ArrowLeft, Gavel, PackageX } from 'lucide-react'
 import { isAxiosError } from 'axios'
 import { Link, useParams } from 'react-router-dom'
 
+import { AuctionPanel } from '../components/AuctionPanel'
 import { ImageGallery } from '../components/ImageGallery'
 import { useProduct } from '../hooks/useCatalogue'
-import { errorMessage, formatDateTime, formatMoney, timeLeft } from '../utils/format'
+import { errorMessage, formatMoney } from '../utils/format'
 
 export function ProductDetailPage() {
   const { productId } = useParams()
@@ -53,31 +54,10 @@ export function ProductDetailPage() {
             </span>{' '}
             <span className="badge badge-ok">Available</span>
           </p>
-          <p className="price price-large">
-            {auction ? (
-              <>
-                <small>Starting price </small>
-                {formatMoney(product.starting_price)}
-              </>
-            ) : (
-              formatMoney(product.price)
-            )}
-          </p>
-          {auction && product.buy_now_price && (
-            <p className="muted">Buy now price: {formatMoney(product.buy_now_price)}</p>
-          )}
-          {auction && (
-            <dl className="facts">
-              <dt>
-                <Clock size={14} aria-hidden /> Auction ends
-              </dt>
-              <dd>
-                {formatDateTime(product.auction_end_at)}
-                {product.auction_end_at && ` (${timeLeft(product.auction_end_at)})`}
-              </dd>
-              <dt>Auction starts</dt>
-              <dd>{formatDateTime(product.auction_start_at)}</dd>
-            </dl>
+          {auction ? (
+            <AuctionPanel productId={product.id} />
+          ) : (
+            <p className="price price-large">{formatMoney(product.price, product.currency)}</p>
           )}
           <dl className="facts">
             <dt>In stock</dt>

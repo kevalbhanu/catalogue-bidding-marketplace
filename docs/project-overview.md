@@ -13,11 +13,11 @@ The Catalogue Bidding Marketplace lets sellers list products either at a fixed p
 | Foundation | Repository layout, `GET /`, `GET /api/health`, async database access, Docker Compose PostgreSQL (pgvector image), React landing page with API status badge | **Implemented** |
 | Accounts and security | Registration, login, logout, JWT in an HttpOnly cookie, Argon2 password hashing, role-based access control, signed CSRF protection, migration `0001` | **Implemented** |
 | Catalogue | Categories; fixed-price and auction listings; draft/active/archived lifecycle; image upload and management; public search, filtering, sorting and pagination; seller dashboard and product form; demo data; migration `0002` | **Implemented** |
-| Bidding | Bid placement, bid history, highest bid, auction closing and settlement, real-time updates | **Planned** |
+| Auctions | Bid placement with a minimum increment, bid history, anti-sniping extension, reserve-price settlement by a background worker, Server-Sent Events, auction panel on the product page, INR pricing; migration `0003` | **Implemented** |
 | Orders | Cart, buy-now, checkout, orders, payments | **Planned** |
-| AI | Semantic search and assistants (Gemini, LangGraph, pgvector embeddings), background workers | **Planned** |
+| AI | Semantic search and assistants (Gemini, LangGraph, pgvector embeddings) | **Planned** |
 
-Placeholder packages `app/ai/*`, `app/modules/{auctions,bidding,cart,orders}` and `app/workers` are empty. The dependencies `google-genai`, `langgraph`, `sse-starlette` and the `pgvector` Python package are declared in `backend/pyproject.toml` but are not used by any code. The `vector` PostgreSQL extension is installed by migration `0001`.
+Placeholder packages `app/ai/*` and `app/modules/{bidding,cart,orders}` are empty. The dependencies `google-genai`, `langgraph` and the `pgvector` Python package are declared in `backend/pyproject.toml` but are not used by any code; `sse-starlette` serves the auction event stream. The `vector` PostgreSQL extension is installed by migration `0001`.
 
 ## Runtime components
 
@@ -27,6 +27,8 @@ flowchart LR
   API -- "SQLAlchemy async + asyncpg" --> DB[("PostgreSQL 16 + pgvector<br/>(Docker :5432)")]
   API -- "writes files" --> Disk[("backend/uploads/products/")]
   Browser -- "GET /uploads/products/*" --> API
+  Browser -- "EventSource (SSE)" --> API
+  API -- "background auction worker (in-process)" --> DB
 ```
 
 * The **frontend** is a client: it validates input for fast feedback but the backend enforces every rule.
@@ -39,7 +41,7 @@ flowchart LR
 | Role | Capabilities |
 |---|---|
 | Anonymous | Browse the catalogue, view active product details, register, log in |
-| `BUYER` (assigned automatically at registration) | Everything anonymous can do; no buyer-specific features exist yet |
+| `BUYER` (assigned automatically at registration) | Everything anonymous can do, plus placing bids on auctions they do not own |
 | `SELLER` | Create products; manage only their own products and images |
 | `ADMIN` | Manage categories; manage any product and its images. Admins cannot create products, because a product needs a seller as owner |
 

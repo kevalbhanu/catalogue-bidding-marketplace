@@ -91,3 +91,16 @@ input[aria-invalid='true'], select[aria-invalid='true'], textarea[aria-invalid='
 .table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--border); }
 .table th, .table td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+
+.auction-panel { border: 1px solid var(--border); border-radius: 8px; background: #fff; padding: 1rem; margin: 0.75rem 0; }
+.auction-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.auction-head .btn { margin-left: auto; }
+.live-indicator { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; }
+.countdown { display: flex; align-items: center; gap: 0.3rem; margin: 0.25rem 0; font-variant-numeric: tabular-nums; }
+.bid-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; margin: 1rem 0; }
+.bid-form .field { flex: 1 1 10rem; }
+.bid-form .bid-hint, .bid-form .field-error, .bid-form .notice { flex-basis: 100%; margin: 0; }
+.status-live { color: #136c3a; background: #e6f6ec; border-color: #b9e2c8; }
+.status-scheduled { color: #8a5a00; background: #fff6e0; border-color: #f0dca8; }
+.status-ended, .status-settled { color: var(--muted); background: #eef0f4; }
+@media (max-width: 480px) { .auction-head .btn { margin-left: 0; } .bid-form .btn { width: 100%; justify-content: center; } }

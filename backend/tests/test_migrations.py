@@ -164,3 +164,89 @@ async def test_database_rejects_inconsistent_products(engine: AsyncEngine) -> No
                 await connection.execute(insert, ok | row)
     async with engine.begin() as connection:
         await connection.execute(insert, ok | {"slug": "fine"})  # a valid row works
+
+
+async def test_auction_migration_backfills_and_downgrades_cleanly(
+    engine: AsyncEngine,
+) -> None:
+    """0002 -> 0003: existing auction products get an auction row; downgrade removes
+    only the auction objects and leaves products, users, roles and pgvector intact."""
+    await asyncio.to_thread(run_alembic, "downgrade", "0002")
+    async with engine.begin() as connection:
+        await connection.execute(USER_INSERT, {"email": "m@example.com"})
+        await connection.execute(
+            text(
+                "INSERT INTO categories (id, name, slug) VALUES (gen_random_uuid(), 'C', 'c')"
+            )
+        )
+        insert = text(
+            "INSERT INTO products (id, seller_id, category_id, title, slug, description,"
+            " listing_type, price, starting_price, stock, auction_start_at, auction_end_at)"
+            " SELECT gen_random_uuid(), u.id, c.id, :t, :t, 'd', :type, :price, :start, 1,"
+            " now() + (:s || ' hours')::interval, now() + (:e || ' hours')::interval"
+            " FROM users u, categories c"
+        )
+        for title, s, e in (
+            ("future", "2", "4"),
+            ("live", "-2", "4"),
+            ("over", "-4", "-2"),
+        ):
+            await connection.execute(
+                insert,
+                {
+                    "t": title,
+                    "type": "AUCTION",
+                    "price": None,
+                    "start": 50,
+                    "s": s,
+                    "e": e,
+                },
+            )
+        await connection.execute(
+            text(
+                "INSERT INTO products (id, seller_id, category_id, title, slug, description,"
+                " listing_type, price, stock) SELECT gen_random_uuid(), u.id, c.id, 'fixed',"
+                " 'fixed', 'd', 'FIXED_PRICE', 5, 1 FROM users u, categories c"
+            )
+        )
+    await asyncio.to_thread(run_alembic, "upgrade", "head")
+    async with engine.connect() as connection:
+        rows = (
+            await connection.execute(
+                text(
+                    "SELECT p.title, a.status, a.current_price, a.bid_count FROM auctions a"
+                    " JOIN products p ON p.id = a.product_id ORDER BY p.title"
+                )
+            )
+        ).all()
+        currency = await connection.scalar(
+            text("SELECT DISTINCT currency FROM products")
+        )
+    assert [(r[0], r[1], str(r[2]), r[3]) for r in rows] == [
+        ("future", "SCHEDULED", "50.00", 0),
+        ("live", "LIVE", "50.00", 0),
+        ("over", "ENDED", "50.00", 0),  # never auto-settled by the migration
+    ]
+    assert currency == "INR"
+    await asyncio.to_thread(run_alembic, "downgrade", "0002")
+    async with engine.connect() as connection:
+        tables = set(await connection.run_sync(lambda c: inspect(c).get_table_names()))
+        products = await connection.scalar(text("SELECT count(*) FROM products"))
+        users = await connection.scalar(text("SELECT count(*) FROM users"))
+        roles = await connection.scalar(text("SELECT count(*) FROM roles"))
+        vector = await connection.scalar(
+            text("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")
+        )
+        functions = await connection.scalar(
+            text("SELECT count(*) FROM pg_proc WHERE proname = 'bids_reject_update'")
+        )
+        columns = {
+            c["name"]
+            for c in await connection.run_sync(
+                lambda c: inspect(c).get_columns("products")
+            )
+        }
+    assert {"auctions", "bids"}.isdisjoint(tables) and {"products", "users"} <= tables
+    assert (products, users, roles, vector, functions) == (4, 1, 3, 1, 0)
+    assert "currency" not in columns
+    await asyncio.to_thread(run_alembic, "upgrade", "head")  # and back up again

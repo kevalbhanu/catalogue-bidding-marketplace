@@ -1,8 +1,9 @@
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/app/core/config.py -> repository root is three levels above this package
@@ -40,6 +41,14 @@ class Settings(BaseSettings):
     upload_dir: Path = BACKEND_DIR / "uploads"
     max_upload_bytes: int = 5 * 1024 * 1024
     max_images_per_product: int = 8
+
+    # Auction engine. Money is Decimal (NUMERIC(12,2) in the database), never float.
+    auction_min_bid_increment: Decimal = Field(
+        default=Decimal("1.00"), gt=0, decimal_places=2
+    )
+    auction_anti_snipe_window_seconds: int = Field(default=120, ge=0)
+    auction_anti_snipe_extension_seconds: int = Field(default=120, gt=0)
+    auction_worker_interval_seconds: float = Field(default=5, gt=0)
 
     @field_validator("jwt_secret_key")
     @classmethod

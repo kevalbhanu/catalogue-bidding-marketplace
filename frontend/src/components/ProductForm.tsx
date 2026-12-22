@@ -193,7 +193,7 @@ export function ProductForm({ product, categories, pending, onSubmit }: Props) {
 
       {!auction && (
         <MoneyField
-          label="Price (USD)"
+          label="Price (INR)"
           value={values.price}
           error={errors.price}
           onChange={(value) => set('price', value)}
@@ -204,7 +204,7 @@ export function ProductForm({ product, categories, pending, onSubmit }: Props) {
         <>
           <div className="form-row">
             <MoneyField
-              label="Starting price (USD)"
+              label="Starting price (INR)"
               value={values.starting_price}
               error={errors.starting_price}
               onChange={(value) => set('starting_price', value)}

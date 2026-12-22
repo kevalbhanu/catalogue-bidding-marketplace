@@ -7,10 +7,10 @@ React 19 + TypeScript + Vite; Axios, TanStack Query v5, React Router v7, lucide-
 | Folder | Purpose |
 |---|---|
 | `pages/` | One component per route; compose hooks and components, hold page-level state |
-| `components/` | Reusable UI: `ProductCard`, `ProductFilters`, `Pagination`, `ImageGallery`, `ImageManager`, `ProductForm`, `RequireRole`, `ApiStatusBadge` |
-| `hooks/` | `useCatalogue.ts` (all TanStack Query hooks + cache keys), `useAuth.ts`, `useApiStatus.ts` |
+| `components/` | Reusable UI: `ProductCard`, `ProductFilters`, `Pagination`, `ImageGallery`, `ImageManager`, `ProductForm`, `RequireRole`, `AuctionPanel`, `ApiStatusBadge` |
+| `hooks/` | `useCatalogue.ts` (catalogue TanStack Query hooks + cache keys), `useAuction.ts` (auction and bid queries, the `EventSource` hook, a ticking clock), `useAuth.ts`, `useApiStatus.ts` |
 | `context/` | `AuthProvider` (state) and `auth-context.ts` (the context object — in its own file so React fast-refresh/lint rules hold) |
-| `services/` | The **only** place that calls the API: `api.ts` (Axios instance + CSRF interceptor), `auth.ts`, `catalogue.ts`, `health.ts` |
+| `services/` | The **only** place that calls the API: `api.ts` (Axios instance + CSRF interceptor), `auth.ts`, `catalogue.ts`, `auction.ts`, `health.ts` |
 | `types/` | TypeScript interfaces mirroring API payloads |
 | `utils/` | Pure helpers: `format.ts` (money/dates/errors/asset URLs), `productForm.ts` (form state, validation, payload builder) |
 | `layouts/` | `MainLayout` (header nav, footer) |
@@ -65,8 +65,18 @@ flowchart LR
 * Edit flow shows `ImageManager`, which performs each image action against the API immediately and refreshes the cached product.
 * Accessibility: every control has a `<label>`; errors use `role="alert"`; first invalid field gets focus; icon-only buttons have `aria-label`; thumbnails are buttons with `aria-pressed`.
 
+## Auctions on the product page
+
+`ProductDetailPage` renders `AuctionPanel` for auction listings; fixed-price listings keep the plain price and no auction UI.
+
+* **State:** `useAuction(productId)` (`['auction', id]`) and `useBids(productId, page)` (`['bids', id, page]`) are ordinary TanStack Query queries against `/auction` and `/bids`. The panel shows the status badge (`Scheduled`, `Live`, `Ended`, `Settled`), the current price, starting price, minimum next bid, bid count, whether a reserve applies (never its amount), the buy-now price when present, start and end times, the bid history (paginated with `Pagination`) and, once settled, the result (sold to a masked name, reserve not met, or no bids).
+* **Live updates (`useAuctionEvents`):** one native `EventSource` is opened when the panel mounts and closed in the effect cleanup, so a product change or unmount never leaves a second connection. Every auction event, and every successful (re)connection, simply invalidates the `auction` and `bids` queries; the screen always shows what the server returned, not what an event claimed. The badge "Live updates on/paused" reflects `onopen`/`onerror`. `EventSource` reconnects by itself; the refetch on reconnect covers events missed meanwhile. A **Refresh** button refetches manually, so the page remains usable without SSE. There is no polling.
+* **Countdown (`useNow`, `countdown`):** a one-second interval, cleared on unmount, drives "Ends in …" / "Starts in …" from `auction_end_at` / `auction_start_at` as returned by the server, so an extension arriving by SSE changes the countdown immediately. When the clock passes the end or start time, the panel refetches the authoritative state once. The countdown never decides whether bidding is allowed; it uses the browser's clock, so a wrong device clock only affects the display.
+* **Bid form (`BidForm`):** visible only while the server reports `LIVE`. Anonymous visitors see a *Sign in to place a bid* link (returning to the product afterwards); users without `BUYER` see a notice; sellers and admins are checked against `GET /products/{id}/manage` (404 for non-owners) so the owner sees "This is your own listing" instead of a form (the server rejects own-listing bids regardless). Input is validated for usability (at most two decimals; at least the minimum bid, compared in whole paise, never floats), then `POST /products/{id}/bids` is sent through the shared Axios client, which adds the CSRF header. The button is disabled while the request is pending. A too-low rejection from the server is shown with the minimum bid it reports. Success and failure both refetch the auction and bids.
+* **Responsive:** the detail grid collapses to one column under 760 px; the bid form wraps and its button becomes full width under 480 px.
+
 ## Styling
 No UI framework (none existed). Design tokens (`--accent`, `--border`, …) are in `index.css`; catalogue, form and dashboard styles are in `catalogue.css`. Grid uses `repeat(auto-fill, minmax(15rem, 1fr))` and the detail page collapses to one column under 760px.
 
 ## Money and dates in the UI
-Prices arrive as strings and are formatted with `Intl.NumberFormat` in **USD** (single-currency MVP). Auction timestamps arrive as UTC ISO strings; `<input type="datetime-local">` values are converted with `toLocalInput`/`fromLocalInput` so sellers type local time and the API always receives UTC.
+Prices arrive as strings together with a `currency` field; `formatMoney(value, currency)` formats with `Intl.NumberFormat('en-IN', …)` using the currency the API returned (always INR today, enforced by a database CHECK; rupees with lakh/crore grouping). Price inputs are labelled "(INR)". Auction timestamps arrive as UTC ISO strings; `<input type="datetime-local">` values are converted with `toLocalInput`/`fromLocalInput` so sellers type local time and the API always receives UTC.

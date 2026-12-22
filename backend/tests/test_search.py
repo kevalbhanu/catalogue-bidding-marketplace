@@ -229,6 +229,7 @@ async def test_list_items_expose_card_fields_only(client, catalogue) -> None:
         "price",
         "starting_price",
         "buy_now_price",
+        "currency",
         "stock",
         "auction_end_at",
         "created_at",

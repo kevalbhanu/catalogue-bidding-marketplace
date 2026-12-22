@@ -50,6 +50,7 @@ class Product(TimestampMixin, Base):
     __tablename__ = "products"
     __table_args__ = (
         CheckConstraint("stock >= 0", name="stock_non_negative"),
+        CheckConstraint("currency = 'INR'", name="currency_inr"),
         CheckConstraint(
             "(price IS NULL OR price > 0) AND (starting_price IS NULL OR starting_price > 0)"
             " AND (reserve_price IS NULL OR reserve_price >= 0)"
@@ -102,6 +103,10 @@ class Product(TimestampMixin, Base):
     reserve_price: Mapped[Decimal | None] = mapped_column(Money)
     buy_now_price: Mapped[Decimal | None] = mapped_column(Money)
     stock: Mapped[int]
+    # Single-currency marketplace: every amount is Indian rupees.
+    currency: Mapped[str] = mapped_column(
+        String(3), default="INR", server_default="INR"
+    )
     auction_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     auction_end_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), index=True

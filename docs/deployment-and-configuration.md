@@ -18,6 +18,10 @@ The project currently targets **local development**. There is no production depl
 | `UPLOAD_DIR` | no | `backend/uploads` | Root for uploaded files; images go to `<UPLOAD_DIR>/products` |
 | `MAX_UPLOAD_BYTES` | no | 5242880 | Per-image size limit |
 | `MAX_IMAGES_PER_PRODUCT` | no | 8 | Image cap per product |
+| `AUCTION_MIN_BID_INCREMENT` | no | `1.00` | INR amount a bid must exceed the current price by; must be > 0, at most two decimals |
+| `AUCTION_ANTI_SNIPE_WINDOW_SECONDS` | no | 120 | A valid bid this close to the end extends the auction; 0 disables extension; must be ≥ 0 |
+| `AUCTION_ANTI_SNIPE_EXTENSION_SECONDS` | no | 120 | Length of each extension; must be > 0 |
+| `AUCTION_WORKER_INTERVAL_SECONDS` | no | 5 | Pause between worker iterations; must be > 0 |
 | `LLM_*`, `EMBEDDING_*`, `GEMINI_API_KEY` | no | – | Placeholders for planned AI features; unused |
 
 Frontend: `frontend/.env` → `VITE_API_BASE_URL` (default `http://localhost:8000/api`). Image URLs are built from this value by removing the trailing `/api`.
@@ -55,9 +59,13 @@ volumes:
 5. Move uploads to object storage (S3-compatible) and serve through a CDN; keep `image_url` as the stable contract.
 6. Run `alembic upgrade head` as a release step, never `create_all`.
 7. Disable `DEBUG`, configure logging/monitoring, back up PostgreSQL and uploads.
-8. Run multiple uvicorn workers; the app holds no in-process state (sessions are JWTs, files on shared storage once moved off local disk).
+8. Run **one** application process. The auction worker and the SSE broadcaster live in process memory: with several uvicorn workers or replicas every process would run its own worker (harmless but wasteful, because settlement re-checks under row locks) and, more importantly, an event published in one process would never reach a browser connected to another. Scaling out needs a shared event channel (for example Redis pub/sub or PostgreSQL `LISTEN/NOTIFY`) and a single scheduled worker or leader election.
+9. For the event stream, make the reverse proxy stream responses (disable response buffering; the stream sends `X-Accel-Buffering: no`) and allow long-lived idle connections (heartbeats arrive every 15 s).
+
+## Auction worker and event stream
+The worker is started and stopped by the FastAPI lifespan, so `uvicorn app.main:app` is all that is needed. It needs no separate process and no extra service. After a restart it continues from the database: auctions that ended while the application was down are settled on the first iteration. Application logs contain `Auction processing failed for product <id>` when one auction fails; it is retried on the next iteration.
 
 ## Migrations in practice
-* Create after model changes: `uv run alembic revision --autogenerate --rev-id 0003 -m "message"`, then review the file by hand (autogenerate does not see CHECK-constraint changes and writes older typing style; run `ruff check --fix`).
+* Create after model changes: `uv run alembic revision --autogenerate --rev-id 0004 -m "message"`, then review the file by hand (autogenerate does not see CHECK-constraint changes and writes older typing style; run `ruff check --fix`).
 * Apply: `uv run alembic upgrade head`. Verify no drift: `uv run alembic check`.
 * Never edit an applied revision. Never run `downgrade` on the development database; test downgrades on `marketplace_test`.

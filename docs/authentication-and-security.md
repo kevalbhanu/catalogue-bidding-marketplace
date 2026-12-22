@@ -24,7 +24,7 @@ Detailed reference for authentication, authorisation, CSRF and upload security. 
 | Lifetime | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` (default 30) |
 | Cookie `access_token` | `HttpOnly`, `Path=/`, `SameSite` from settings (default `lax`), `Secure` from settings (`COOKIE_SECURE`, false locally) |
 
-**Why a cookie and not `localStorage`:** JavaScript — including injected scripts — cannot read an HttpOnly cookie, and browsers attach it to `EventSource` (SSE) requests automatically, which a planned live-auction (server-sent events) feature will need. The price is that cookies are sent automatically, which creates CSRF risk (§4).
+**Why a cookie and not `localStorage`:** JavaScript — including injected scripts — cannot read an HttpOnly cookie, and browsers attach it to `EventSource` (SSE) requests automatically. (The auction event stream is public, so it does not need the cookie.) The price is that cookies are sent automatically, which creates CSRF risk (§4).
 
 **Per-request check** (`core/dependencies.py`):
 ```
@@ -89,6 +89,22 @@ csrf_token = <exp>.<nonce>.<HMAC-SHA256(JWT_SECRET, "csrf|" + jti + "|" + exp + 
 8. Image count per product is capped (8) under a row lock.
 
 **Not done:** pixels are not decoded/re-encoded (a file with valid headers but corrupt data would be stored); no antivirus; Starlette spools very large multipart bodies to disk before our size check — a reverse proxy should cap request size in production.
+
+## Auction security
+
+| Concern | Control |
+|---|---|
+| Who may bid | `BuyerUser` dependency (role `BUYER`), then `CsrfProtected`, in the usual order: 401 → 403 role → 403 CSRF |
+| Identity | The bidder is the authenticated user. The body accepts only `amount` (`extra="forbid"`), so a client cannot send a bidder, price, auction id or extension length |
+| Own listing | The service rejects `bidder.id == product.seller_id` (409); the UI hint is cosmetic |
+| Price integrity | The minimum is computed server-side from the committed `current_price` under a row lock; money is `Decimal`/`NUMERIC`, never float |
+| Time integrity | Lifecycle state and extension are computed on the server, after the lock is taken, from the product's authoritative times; the browser countdown is display only |
+| Reserve price | Never in a public response: only `has_reserve_price`; after settlement only the outcome (`SOLD`, `NO_BIDS`, `RESERVE_NOT_MET`) and the winning amount |
+| Privacy | Bid history, the winner and events show a masked display name ("Aarav S."): no email, id or other private data |
+| Immutability | A database trigger rejects `UPDATE` on `bids`; the application never updates or deletes a bid |
+| Injection | Only SQLAlchemy expressions with bound parameters; no SQL is built from user input |
+| Event integrity | Events are published after commit; rejected or rolled-back bids are never announced; the stream is public and read-only |
+| Resource use | Each subscriber queue holds at most 50 events; a slower client is dropped; the stream holds no database connection |
 
 ## 8. Secrets and configuration
 `.env` is git-ignored; `.env.example` holds placeholders only. `JWT_SECRET_KEY` has no default. Tests force their own secret and database (see [testing-strategy.md](testing-strategy.md)).

@@ -6,10 +6,12 @@ from app.models import Category, Product, RoleName
 from app.repositories import user_repository as users
 from tests.helpers import create_user, insert_product, make_category
 
+TOTAL = len(demo.PRODUCTS) + len(demo.AUCTION_DEMOS)
+
 
 async def test_seed_is_deterministic_idempotent_and_complete(session_maker) -> None:
     async with session_maker() as session:
-        assert await demo.seed_demo_products(session) == len(demo.PRODUCTS)
+        assert await demo.seed_demo_products(session) == TOTAL
         assert await demo.seed_demo_products(session) == 0  # second run adds nothing
         total = await session.scalar(select(func.count(Product.id)))
         categories = await session.scalar(select(func.count(Category.id)))
@@ -31,7 +33,7 @@ async def test_reset_removes_only_demo_products(
         await demo.seed_demo_products(session)
         deleted = await demo.reset_demo_products(session)
         remaining = list(await session.scalars(select(Product.title)))
-    assert deleted == len(demo.PRODUCTS)
+    assert deleted == TOTAL
     assert remaining == ["Real item"]
 
 

@@ -34,6 +34,7 @@ export interface ProductListItem {
   price: string | null
   starting_price: string | null
   buy_now_price: string | null
+  currency: string
   stock: number
   auction_end_at: string | null
   created_at: string

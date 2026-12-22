@@ -1,6 +1,6 @@
 """Demo catalogue data and small developer commands.
 
-    uv run python -m app.db.demo seed                  # categories + 33 demo products
+    uv run python -m app.db.demo seed                  # categories + demo products + auctions
     uv run python -m app.db.demo reset                 # delete ONLY the demo products
     uv run python -m app.db.demo grant-role EMAIL ROLE # give an existing user a role
 
@@ -26,6 +26,9 @@ from app.core.slug import slugify
 from app.db.seed import seed_roles
 from app.db.session import SessionLocal
 from app.models import (
+    Auction,
+    AuctionStatus,
+    Bid,
     Category,
     ListingType,
     Product,
@@ -34,8 +37,15 @@ from app.models import (
     User,
 )
 from app.repositories import user_repository as users
+from app.services import auction_service
 
 DEMO_SELLER_EMAIL = "demo-seller@marketplace.invalid"
+# Inactive accounts that own the demo bid history (nobody can log in as them).
+DEMO_BUYERS = [
+    ("demo-buyer-1@marketplace.invalid", "Aarav Sharma"),
+    ("demo-buyer-2@marketplace.invalid", "Priya Nair"),
+    ("demo-buyer-3@marketplace.invalid", "Rohan Mehta"),
+]
 _NAMESPACE = uuid.UUID("6f1c3a52-9d0e-4e5a-8d0a-0c1d2e3f4a5b")  # fixed: ids are stable
 
 CATEGORIES = {
@@ -371,18 +381,149 @@ async def seed_categories(session: AsyncSession) -> dict[str, uuid.UUID]:
     return {name: category_id for name, category_id in rows}
 
 
-async def _demo_seller(session: AsyncSession) -> User:
-    seller = await users.get_by_email(session, DEMO_SELLER_EMAIL)
-    if seller is None:
-        seller = await users.create_user(
+# Prices in INR. start/end are hours relative to seeding; bids are (buyer index, amount,
+# hours before seeding). An ended auction (end < 0) is settled by the worker like any
+# other: the demo never writes a settled outcome itself.
+# (title, category, description, starting, reserve, start_h, end_h, bids)
+AUCTION_DEMOS = [
+    (
+        "Vintage Film Camera (live, reserve met)",
+        "Collectibles",
+        "Fully working 35 mm rangefinder with leather case.",
+        "15000.00",
+        "20000.00",
+        -48,
+        6,
+        [(0, "16000.00", 30), (1, "18000.00", 20), (0, "21000.00", 5)],
+    ),
+    (
+        "Mechanical Keyboard (live, no reserve)",
+        "Electronics",
+        "Hot-swappable 75% keyboard with tactile switches.",
+        "2500.00",
+        None,
+        -24,
+        30,
+        [(2, "2600.00", 10), (1, "2800.00", 3)],
+    ),
+    (
+        "Handwoven Silk Saree (live, no bids yet)",
+        "Fashion",
+        "Banarasi silk saree, unused, with blouse piece.",
+        "8000.00",
+        "12000.00",
+        -2,
+        48,
+        [],
+    ),
+    (
+        "Bamboo Garden Bench (scheduled)",
+        "Home & Garden",
+        "Two-seater bench, weatherproofed.",
+        "5000.00",
+        None,
+        24,
+        72,
+        [],
+    ),
+    (
+        "Signed Cricket Bat (ended, reserve not met)",
+        "Sports & Outdoors",
+        "Autographed English willow bat.",
+        "10000.00",
+        "30000.00",
+        -96,
+        -2,
+        [(1, "11000.00", 60), (2, "12000.00", 30)],
+    ),
+    (
+        "Antique Brass Lamp (ended, reserve met)",
+        "Home & Garden",
+        "Restored brass table lamp, circa 1950.",
+        "6000.00",
+        "8000.00",
+        -120,
+        -24,
+        [(0, "7000.00", 80), (2, "9000.00", 50)],
+    ),
+]
+
+
+async def _demo_user(
+    session: AsyncSession, email: str, full_name: str, role: RoleName
+) -> User:
+    user = await users.get_by_email(session, email)
+    if user is None:
+        user = await users.create_user(
             session,
-            email=DEMO_SELLER_EMAIL,
-            full_name="Demo Seller",
+            email=email,
+            full_name=full_name,
             hashed_password=hash_password(secrets.token_urlsafe(32)),  # never stored
         )
-        seller.is_active = False  # cannot log in
-        await users.assign_role(session, seller.id, RoleName.SELLER)
-    return seller
+        user.is_active = False  # cannot log in
+        await users.assign_role(session, user.id, role)
+    return user
+
+
+async def seed_demo_auctions(
+    session: AsyncSession, seller: User, category_ids: dict[str, uuid.UUID]
+) -> int:
+    """Insert missing demo auctions with their bid history; returns how many."""
+    buyers = [await _demo_user(session, e, n, RoleName.BUYER) for e, n in DEMO_BUYERS]
+    now = datetime.now(UTC)
+    created = 0
+    for title, cat, desc, start_price, reserve, start_h, end_h, bids in AUCTION_DEMOS:
+        product_id = uuid.uuid5(_NAMESPACE, title)
+        if await session.get(Product, product_id):
+            continue
+        status = (
+            AuctionStatus.SCHEDULED
+            if start_h > 0
+            else AuctionStatus.ENDED
+            if end_h <= 0
+            else AuctionStatus.LIVE
+        )
+        session.add(
+            Product(
+                id=product_id,
+                seller_id=seller.id,
+                category_id=category_ids[cat],
+                title=title,
+                slug=f"{slugify(title)}-{product_id.hex[:8]}",
+                description=desc,
+                listing_type=ListingType.AUCTION,
+                status=ProductStatus.ACTIVE,
+                starting_price=Decimal(start_price),
+                reserve_price=Decimal(reserve) if reserve else None,
+                stock=1,
+                auction_start_at=now + timedelta(hours=start_h),
+                auction_end_at=now + timedelta(hours=end_h),
+            )
+        )
+        await session.flush()
+        auction = Auction(
+            product_id=product_id,
+            status=status,
+            current_price=Decimal(bids[-1][1]) if bids else Decimal(start_price),
+            bid_count=len(bids),
+        )
+        session.add(auction)
+        await session.flush()
+        for buyer_index, amount, hours_ago in bids:
+            session.add(
+                Bid(
+                    auction_id=auction.id,
+                    bidder_id=buyers[buyer_index].id,
+                    amount=Decimal(amount),
+                    created_at=now - timedelta(hours=hours_ago),
+                )
+            )
+        created += 1
+    return created
+
+
+async def _demo_seller(session: AsyncSession) -> User:
+    return await _demo_user(session, DEMO_SELLER_EMAIL, "Demo Seller", RoleName.SELLER)
 
 
 async def seed_demo_products(session: AsyncSession) -> int:
@@ -397,29 +538,28 @@ async def seed_demo_products(session: AsyncSession) -> int:
         if await session.get(Product, product_id):
             continue
         auction = starting is not None
-        session.add(
-            Product(
-                id=product_id,
-                seller_id=seller.id,
-                category_id=category_ids[category],
-                title=title,
-                slug=f"{slugify(title)}-{product_id.hex[:8]}",
-                description=description,
-                specifications=specs,
-                listing_type=ListingType.AUCTION
-                if auction
-                else ListingType.FIXED_PRICE,
-                status=ProductStatus.ACTIVE,
-                price=Decimal(price) if price else None,
-                starting_price=Decimal(starting) if starting else None,
-                stock=1 if auction else 5,
-                auction_start_at=now - timedelta(hours=6) if auction else None,
-                auction_end_at=now + timedelta(hours=hours)
-                if auction and hours
-                else None,
-            )
+        product = Product(
+            id=product_id,
+            seller_id=seller.id,
+            category_id=category_ids[category],
+            title=title,
+            slug=f"{slugify(title)}-{product_id.hex[:8]}",
+            description=description,
+            specifications=specs,
+            listing_type=ListingType.AUCTION if auction else ListingType.FIXED_PRICE,
+            status=ProductStatus.ACTIVE,
+            price=Decimal(price) if price else None,
+            starting_price=Decimal(starting) if starting else None,
+            stock=1 if auction else 5,
+            auction_start_at=now - timedelta(hours=6) if auction else None,
+            auction_end_at=now + timedelta(hours=hours) if auction and hours else None,
         )
+        session.add(product)
         created += 1
+        if auction:
+            await session.flush()
+            await auction_service.sync_with_product(session, product)
+    created += await seed_demo_auctions(session, seller, category_ids)
     await session.commit()
     return created
 

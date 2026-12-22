@@ -60,18 +60,40 @@ Details: [authentication-and-security.md](authentication-and-security.md).
 | # | Route | Functionality | Status |
 |---|---|---|---|
 | 3.19 | `/products` | Grid, search, filters, sort, pagination, loading/empty/error states (filters live in the URL) | ✅ |
-| 3.20 | `/products/:productId` | Gallery, specs, price/auction timing, unavailable state | ✅ |
+| 3.20 | `/products/:productId` | Gallery, specs, price (fixed) or the auction panel (auctions), unavailable state | ✅ |
 | 3.21 | `/seller/products` | Dashboard: list, status filter, archive, edit, view | ✅ |
 | 3.22 | `/seller/products/new`, `/seller/products/:id/edit` | Create/edit form with conditional fields, validation, image manager, save draft / publish | ✅ |
 | 3.23 | `/login`, `/register` | Minimal sign-in and registration pages (the seller area requires sign-in) | ✅ |
 
+### Currency
+| # | Functionality | Status |
+|---|---|---|
+| 3.30 | All prices are INR: `products.currency` (`CHECK currency = 'INR'`), `currency` in product and auction payloads, `en-IN` rupee formatting in the UI | ✅ |
+
 ### Developer tooling
 | # | Functionality | Status |
 |---|---|---|
-| 3.24 | `python -m app.db.demo seed` — 5 categories, 33 demo products (idempotent) | ✅ |
+| 3.24 | `python -m app.db.demo seed` — 5 categories, 33 demo products, 6 demo auctions with bid history (idempotent) | ✅ |
 | 3.25 | `python -m app.db.demo reset` — deletes only demo-seller products | ✅ |
 | 3.26 | `python -m app.db.demo grant-role EMAIL ROLE` — dev-only role grant | ✅ |
 
+## Auctions
+
+| # | Functionality | Status |
+|---|---|---|
+| 4.1 | `auctions` (one per auction product) and `bids` tables; migration `0003` backfills existing auction products | ✅ |
+| 4.2 | Lifecycle `SCHEDULED → LIVE → ENDED → SETTLED`, derived from the product's start/end times | ✅ |
+| 4.3 | `POST /api/products/{id}/bids`: BUYER role, CSRF, ACTIVE auction product, live auction, not the seller | ✅ |
+| 4.4 | Minimum bid = current price + `AUCTION_MIN_BID_INCREMENT` (Decimal arithmetic); too-low response includes `current_price` and `minimum_bid` | ✅ |
+| 4.5 | Concurrent bids serialised by `SELECT … FOR UPDATE` on the product, then auction, row | ✅ |
+| 4.6 | Anti-sniping extension in the bid transaction (configurable window and extension) | ✅ |
+| 4.7 | `GET /api/products/{id}/auction` (public state; reserve price never exposed) and paginated `GET /api/products/{id}/bids` (masked bidder names) | ✅ |
+| 4.8 | Idempotent settlement: highest bid wins if the reserve is met; no winner otherwise | ✅ |
+| 4.9 | Background worker starts, ends and settles due auctions; restart-safe | ✅ |
+| 4.10 | `GET /api/products/{id}/auction/events` (SSE): `auction_started`, `bid_placed`, `auction_extended`, `auction_ended`, `auction_settled`, published only after commit | ✅ |
+| 4.11 | Pricing and schedule of an auction are frozen once it has bids or is settled | ✅ |
+| 4.12 | Product page auction panel: status, current price, minimum bid, countdown, bid form, bid history, result, live-update indicator | ✅ (browser-verified manually; no frontend unit tests) |
+
 ## Not implemented (do not claim these)
 
-🕓 Bid placement, bid history, highest-bid calculation, auction timers/SSE, anti-sniping, settlement · 🕓 cart, buy-now transactions, checkout, orders, payments · 🕓 Gemini, LangChain/LangGraph, AI search/assistant · 🕓 admin UI for categories (the API exists; there is no screen) · 🕓 password reset, email verification, rate limiting.
+🕓 Buy-now purchase (the buy-now price is displayed only), cart, checkout, orders, payments · 🕓 event delivery across several processes · 🕓 bid notifications by email · 🕓 Gemini, LangChain/LangGraph, AI search/assistant · 🕓 admin UI for categories (the API exists; there is no screen) · 🕓 password reset, email verification, rate limiting.

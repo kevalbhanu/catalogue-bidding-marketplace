@@ -11,10 +11,12 @@ from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.errors import DomainError
 from app.core.security import CSRF_HEADER_NAME
-from app.db.session import engine
+from app.db.session import SessionLocal, engine
+from app.modules.auctions.router import router as auctions_router
 from app.modules.auth.router import router as auth_router
 from app.modules.categories.router import router as categories_router
 from app.modules.products.router import router as products_router
+from app.workers.auction_worker import AuctionWorker
 
 settings = get_settings()
 
@@ -24,8 +26,13 @@ mimetypes.add_type("image/webp", ".webp")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    yield
-    await engine.dispose()
+    worker = AuctionWorker(SessionLocal, settings.auction_worker_interval_seconds)
+    worker.start()
+    try:
+        yield
+    finally:
+        await worker.stop()
+        await engine.dispose()
 
 
 app = FastAPI(title=settings.app_name, debug=settings.debug, lifespan=lifespan)
@@ -42,6 +49,7 @@ app.include_router(api_router)
 app.include_router(auth_router)
 app.include_router(categories_router)
 app.include_router(products_router)
+app.include_router(auctions_router)
 
 # Only the product-upload folder is exposed, never the wider upload directory.
 _product_uploads = settings.upload_dir.resolve() / "products"
@@ -53,7 +61,9 @@ app.mount(
 
 @app.exception_handler(DomainError)
 async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
-    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    return JSONResponse(
+        {"detail": exc.detail, **exc.extra}, status_code=exc.status_code
+    )
 
 
 @app.get("/", tags=["root"])
