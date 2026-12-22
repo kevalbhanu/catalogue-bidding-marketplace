@@ -68,6 +68,18 @@ volumes:
 ## Auction worker and event stream
 The worker is started and stopped by the FastAPI lifespan, so `uvicorn app.main:app` is all that is needed. It needs no separate process and no extra service. After a restart it continues from the database: auctions that ended while the application was down are settled on the first iteration. Application logs contain `Auction processing failed for product <id>` when one auction fails; it is retried on the next iteration.
 
+## Agents
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENT_MAX_PRODUCTS` | 8 | Products returned per answer |
+| `AGENT_HISTORY_MESSAGES` | 12 | Earlier messages sent to the model as context |
+| `AGENT_MAX_THREAD_MESSAGES` | 200 | Messages per conversation before `409` |
+| `AGENT_RECURSION_LIMIT` | 12 | LangGraph step cap per message |
+| `AGENT_LOCK_TIMEOUT_SECONDS` | 5 | Wait for a busy conversation before `409` |
+
+Agents reuse the AI provider settings and need a published knowledge base for guides and guidelines (answers still work without it). Apply migration `0006` (`uv run alembic upgrade head`). To try them without a browser: `uv run python scripts/agents_live_smoke.py` runs both agents against the real model on the isolated `*_test` database.
+
 ## Migrations in practice
 * Create after model changes: `uv run alembic revision --autogenerate --rev-id 0004 -m "message"`, then review the file by hand (autogenerate does not see CHECK-constraint changes and writes older typing style; run `ruff check --fix`).
 * Apply: `uv run alembic upgrade head`. Verify no drift: `uv run alembic check`.

@@ -186,3 +186,7 @@ Every code path takes locks in one global order: **cart → order → product (b
 **Logging** (`app.ai` logger): operation, latency, attempt numbers, chunk and result counts. Never keys, queries, answers or document text.
 
 **Phase 7 hook points:** `ConversationState` for graph state, `conversation_service.load_state` / `save_messages`, `knowledge_service.retrieve` as the retrieval tool (audience-scoped), the provider dependencies. Agent endpoints must authorise on the server like any other route; a model never decides access.
+
+## Agents
+
+`app/ai/agents/{search,listing}.py` build the graphs, `app/ai/graph/{state,checkpointer,common}.py` hold shared state and the PostgreSQL checkpoint saver, `app/ai/tools/{catalogue,knowledge}.py` are the read-only tools, `app/ai/grounding.py` checks figures, `app/ai/agent_prompts.py` holds the prompts, `app/services/agent_service.py` enforces ownership, locking, rollback and message recording, and `app/modules/agents/router.py` exposes the endpoints. See [architecture.md](architecture.md) section 11b for the flow.

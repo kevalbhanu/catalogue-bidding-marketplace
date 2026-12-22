@@ -180,6 +180,22 @@ Every route returns `401` anonymously and `403` for buyers and sellers. Provider
 | POST | `/api/ai/knowledge/search` | `{"query","audience","category?","doc_type?","top_k?"}` -> `{"results":[{chunk_id,document_id,source,title,audience,category,doc_type,content,score}]}`; `PUBLISHED` documents only; `top_k` above `RAG_MAX_TOP_K` or an empty/over-long query -> `422` |
 | POST | `/api/ai/knowledge/ask` | Same body; returns `{"answer","insufficient_context","citations":[{chunk_id,source,title,quote}],"sources_considered","warnings"}`. With no relevant chunks the model is not called. An answer without valid citations, or citing anything not retrieved, is rejected (`502`). Both `search` and `ask` return `409` when published knowledge for the audience was embedded with a different model than the configured `EMBEDDING_MODEL` (re-ingest to fix) |
 
+### Agents (LangGraph)
+Buyer routes need the BUYER role, seller routes the SELLER role (anonymous `401`, wrong role `403`); `POST` and `DELETE` also need CSRF. A conversation belongs to its creator and to one agent: anyone else, or the other agent, gets `404`. Unknown body fields are `422`; messages are limited to `AI_MAX_QUERY_CHARS`.
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/api/agents/search/chat` | Body `{"message","thread_id?"}` (omit `thread_id` to start a conversation). Returns `{thread_id,intent,message,products[],sources[],warnings[]}`. `products` are live catalogue cards (id, title, category, listing type, INR price or current bid, stock, auction status, bid count, specifications when comparing); `sources` are cited buyer-guide chunks |
+| GET | `/api/agents/search/threads` | The caller's conversations, newest first |
+| GET | `/api/agents/search/threads/{id}` | `{thread, messages[]}` |
+| DELETE | `/api/agents/search/threads/{id}` | `204`; messages and checkpoints are deleted |
+| POST | `/api/agents/listing/chat` | Body `{"message","thread_id?","product_id?"}` (`product_id` seeds the draft from the seller's own product to improve it; someone else's product is `404`). Returns `{thread_id,intent,message,draft,ready,missing[],errors[],sources[],warnings[]}`. Nothing is saved: `ready` means the draft passes the listing validation rules |
+| GET | `/api/agents/listing/threads` | The caller's listing conversations |
+| GET | `/api/agents/listing/threads/{id}` | `{thread, messages[], draft}` |
+| DELETE | `/api/agents/listing/threads/{id}` | `204` |
+
+Other statuses: `409` conversation busy (another request is running) or full (`AGENT_MAX_THREAD_MESSAGES`); `503` / `502` provider problems with a generic `detail`. A failed request leaves the conversation as it was.
+
 ## Examples
 
 All write calls need the session cookie and the `X-CSRF-Token` header.

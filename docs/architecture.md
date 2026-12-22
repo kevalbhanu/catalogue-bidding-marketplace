@@ -121,7 +121,40 @@ router (ADMIN) -> knowledge_service / rag_service -> repositories -> PostgreSQL 
 * **Retrieval.** Query embedding -> cosine-distance search over `knowledge_chunks` joined to `knowledge_documents`, always filtered to `PUBLISHED` and one audience (optionally category and document type).
 * **Why not `langchain-postgres`/PGVector.** It needs a second driver and its own schema, and cannot take part in the document lifecycle (versioning, publication, atomic replacement) that this schema models with ordinary SQLAlchemy tables.
 * **Answering.** `rag_service` retrieves, builds a prompt that marks documents as untrusted data, asks for structured output (`GroundedAnswer`), and validates citations against what was retrieved. Output is text only: no AI result changes authorization or business state.
-* **Conversation state.** `conversation_threads` / `conversation_messages` store short-term context; `user_ai_preferences` stores long-term preferences separately. `ConversationState` (`app/ai/conversation.py`) is a LangGraph state schema (`add_messages` reducer, `thread_id`). A LangGraph checkpointer is deliberately not wired in yet.
+* **Conversation state.** `conversation_threads` / `conversation_messages` store short-term context; `user_ai_preferences` stores long-term preferences separately. `ConversationState` (`app/ai/conversation.py`) is a LangGraph state schema (`add_messages` reducer, `thread_id`). The agents persist their graph state with a PostgreSQL checkpointer (section 11b).
+
+## 11b. Agents (LangGraph)
+
+Two agents sit on the AI foundation: a read-only **Search Agent** for buyers and a **Listing Agent** that prepares seller drafts. Both are small LangGraph graphs (`app/ai/agents/`) built per request, with the database session, user and providers captured in closures.
+
+```
+router (BUYER / SELLER + CSRF) -> agent_service -> graph.ainvoke -> nodes -> tools (read-only) -> services / repositories
+                                       |                |-> ChatProvider (plans, writes wording)
+                                       |                '-> PostgresCheckpointSaver -> agent_checkpoints*
+                                       '-> conversation_threads / conversation_messages
+```
+
+**Search Agent** (`start_turn -> plan -> catalogue | compare | education -> respond`)
+
+* `plan` asks the model for a typed `SearchPlan` (intent, up to three keywords, category, listing type, price range, sort). Category slugs are checked against active categories; comparison ids must come from the products shown earlier in the same conversation.
+* `catalogue` searches each keyword through the public catalogue query and merges the results (the catalogue search matches one text fragment, so a whole sentence would find nothing). Only ACTIVE products in active categories are visible. `compare` loads full public details. Auction price, status and bid count come from the `auctions` row. `education` retrieves BUYER knowledge only.
+* `respond` asks for a structured `SearchReply`. Recommended ids are intersected with the tool results, citations with the retrieved chunks, and any amount in the wording that no tool returned replaces the answer with a deterministic summary. No results, refusals (buy, bid, pay) and clarifications are answered without a model call. Product cards in the response are read from the database, never from the model.
+
+**Listing Agent** (`start_turn -> extract -> merge -> question | guidelines -> write? -> validate -> respond`)
+
+* `extract` returns only what the seller stated (`ListingExtraction`). `merge` adds it to the draft kept in the checkpointed state, and keeps a value only if it appears in the seller's own messages: specifications, prices, stock and title figures that the seller did not state are dropped and reported as warnings.
+* `guidelines` retrieves SELLER knowledge; `write` generates a description from the stated facts only (rejected if it contains a figure that is not already a fact); `validate` resolves the category among active categories, builds `ProductCreate` and runs `product_service.validate_listing`, returning `missing` and `errors`. Questions about listing rules reuse `rag_service.answer_question` with the SELLER audience.
+* Nothing is inserted. A draft with `ready: true` is created by the seller through the normal listing form, where every existing rule applies again. A request to publish is refused.
+
+**Shared design**
+
+* **State.** `SearchState` / `ListingState` (`app/ai/graph/state.py`) are `TypedDict`s with the `add_messages` reducer. Per-turn scratch keys are reset by `start_turn`; `last_products` and `draft` are carried between turns.
+* **Persistence.** `PostgresCheckpointSaver` (`app/ai/graph/checkpointer.py`) stores LangGraph checkpoints in `agent_checkpoints` / `agent_checkpoint_writes` through SQLAlchemy and asyncpg, keyed by the thread id with a foreign key to `conversation_threads` (`ON DELETE CASCADE`). The official `langgraph-checkpoint-postgres` package was not used: it needs a second driver (psycopg), its async mode does not run on the Windows event loop, and it creates its tables outside Alembic.
+* **Ownership.** The checkpointer does no authorization. `agent_service` resolves the thread through the caller's user id (another user's thread is `404`), requires the thread audience to match the agent (BUYER for search, SELLER for listing), and only then runs the graph. Whoever cannot open a thread never causes a checkpoint to be read.
+* **Concurrency.** A run locks the thread row `FOR NO KEY UPDATE` with a lock timeout (`409` when busy). The weaker lock is required because checkpoint writes from other connections take a `FOR KEY SHARE` lock on the same row.
+* **Failure.** On any error the transaction is rolled back and `adelete_after` removes checkpoints written during the run, so a retry does not see the failed message twice. Errors surface as the existing `AI*Error` responses (`503` / `502`) with generic text.
+* **Bounds.** Both graphs are acyclic: each tool runs at most once per message. A recursion limit, a message cap per conversation (`AGENT_MAX_THREAD_MESSAGES`), a history window and a per-answer product cap bound cost and size.
+* **What agents cannot do.** The graphs hold only read tools (catalogue queries, knowledge retrieval). No cart, order, payment, bid or product write function is reachable; a test scans the agent modules to keep it that way. Bidding, settlement, stock, orders and payments remain deterministic backend operations.
 
 ## 11. Technology stack
 
@@ -147,7 +180,8 @@ Versions are the installed versions from `backend/uv.lock` and `frontend/package
 | Database | PostgreSQL + pgvector | 16 (`pgvector/pgvector:pg16`) | Persistence |
 | Tooling | uv, npm, pytest 9.2.0, pytest-asyncio 1.5.0, httpx 0.29.0, ruff 0.17.8, oxlint 1.99.0 | | Dependency management, tests, lint |
 | Realtime | sse-starlette 4.0.1 | | Server-Sent Events for live auctions |
-| Declared, unused | google-genai 3.12.0, langgraph 1.3.5, pgvector 0.5.1 | | Reserved for planned features |
+| Declared, unused | google-genai 3.12.0 | | Reserved for planned features |
+| Agents | langgraph 1.3.5 | | Search and Listing agent graphs, custom PostgreSQL checkpointer |
 
 ## 12. Key design decisions
 

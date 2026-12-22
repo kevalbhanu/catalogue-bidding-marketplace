@@ -1,4 +1,5 @@
 from app.db.base import Base
+from app.models.agent_checkpoint import AgentCheckpoint, AgentCheckpointWrite
 from app.models.auction import Auction, AuctionStatus, Bid
 from app.models.category import Category
 from app.models.conversation import (
@@ -31,6 +32,8 @@ from app.models.user_role import user_roles
 
 __all__ = [
     "VECTOR_DIMENSIONS",
+    "AgentCheckpoint",
+    "AgentCheckpointWrite",
     "Auction",
     "AuctionStatus",
     "Base",

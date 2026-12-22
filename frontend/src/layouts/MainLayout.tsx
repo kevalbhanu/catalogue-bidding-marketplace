@@ -26,6 +26,7 @@ export function MainLayout({ children }: { children: ReactNode }) {
         <nav className="nav" aria-label="Main">
           <NavLink to="/products">Catalogue</NavLink>
           {isSeller && <NavLink to="/seller/products">My products</NavLink>}
+          {isSeller && <NavLink to="/seller/assistant">Listing assistant</NavLink>}
           {isBuyer && (
             <>
               <NavLink to="/cart">
@@ -33,6 +34,7 @@ export function MainLayout({ children }: { children: ReactNode }) {
                 {cart.data ? ` (${cart.data.item_count})` : ''}
               </NavLink>
               <NavLink to="/orders">Orders</NavLink>
+              <NavLink to="/assistant">Assistant</NavLink>
             </>
           )}
           {user ? (

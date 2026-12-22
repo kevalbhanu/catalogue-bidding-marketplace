@@ -60,7 +60,7 @@ No rate limiting or login lockout; no password reset/email verification; logout 
 * **Text formats only.** `.txt` and `.md`; no PDF, HTML or image extraction.
 * **Injection defence is partial.** The pattern scan is a heuristic and the prompt instruction is advisory; the actual safeguard is that model output cannot act. Citation validation cannot prove that prose is faithful to its sources.
 * **Knowledge management is API-only** (no admin UI), and retries are per call without a circuit breaker or rate limiter.
-* **Conversation state is stored but not yet driven.** Threads and messages have a service layer and a LangGraph-compatible state schema, but no endpoint, no summarisation or trimming beyond a fixed message window, and no LangGraph checkpointer; Phase 7 decides whether to add `langgraph-checkpoint-postgres`.
+* **Conversation history is windowed, not summarised.** The agents persist full graph state in PostgreSQL checkpoints (see the Agents section below) but send the model only the last `AGENT_HISTORY_MESSAGES` messages.
 * **Cost control.** Token use is bounded per call, but there is no per-user quota or spend tracking.
 
 ## How planned features build on the catalogue data
@@ -68,7 +68,7 @@ No rate limiting or login lockout; no password reset/email verification; logout 
 | Planned feature | Needs from the catalogue |
 |---|---|
 | Cart and orders | Implemented; see the orders section below |
-| AI features | Knowledge store and provider layer implemented (see the AI foundation section); product embeddings, the Search and Listing agents and LangGraph orchestration remain |
+| AI features | Knowledge store and provider layer implemented (see the AI foundation section); the Search and Listing agents (LangGraph) are implemented; product embeddings remain |
 
 ## Suggested improvements (ordered by value)
 1. Frontend tests (Vitest + Testing Library) for `validate`, `toInput`, `ProductFilters`, `RequireRole`.
@@ -96,3 +96,13 @@ No rate limiting or login lockout; no password reset/email verification; logout 
 * **Stock edits are compare-and-set.** A change to `stock` must carry `expected_stock`; a mismatch is a 409, so a stale form cannot overwrite units sold or reserved since it loaded. The check compares values, so a stock that returned to the same number (sale then cancellation) is accepted, which is harmless. Product edits other than stock use last-write-wins on their own fields.
 * **Placing an order does not carry an expected total.** The checkout page shows the current total, but the order is created at the price read under the lock; if the price changed in between, the buyer sees the new total on the order page before paying and can cancel. Fix: an optional `expected_total` on checkout that rejects a mismatch.
 * **A sold-out listing stays ACTIVE** and visible with *Out of stock*. The seller can edit its other fields without restocking; setting stock needs a value of at least 1; re-publishing a zero-stock listing is refused.
+
+## Agents (LangGraph)
+
+* **Keyword catalogue search.** The Search Agent uses the existing substring search, one keyword at a time. Synonyms, typos and meaning-based matching need product embeddings (not built).
+* **Wording is model-written.** Facts come from tools and the reply is checked for invented amounts, but the check is coarse (it cannot catch a wrong claim that reuses a real number). Product cards are always exact.
+* **Listing drafts are not saved.** A seller copies the draft into the listing form; the form is not pre-filled. Images are not handled. Dates must include a time zone.
+* **Checkpoints grow.** Every step of every turn is stored until the conversation is deleted; there is no pruning. Conversations are capped at `AGENT_MAX_THREAD_MESSAGES` and history sent to the model is windowed, with no summarisation.
+* **No streaming, no rate limiting, no per-user cost limits.** Each message makes up to three model calls.
+* **Single-writer per conversation.** A second request on a busy conversation fails with `409` instead of queueing.
+* **No approval workflow.** Agents have no write tools, so none is needed; any future write action would need an explicit confirmation design.

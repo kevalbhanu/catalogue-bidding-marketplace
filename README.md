@@ -12,7 +12,7 @@ A full-stack marketplace where sellers list products at a fixed price or as time
 | Backend | Python 3.12, FastAPI, Uvicorn, SQLAlchemy 2 (async) + asyncpg, Alembic, Pydantic Settings |
 | Database | PostgreSQL 16 + pgvector (Docker image `pgvector/pgvector:pg16`) |
 | Tooling | uv (Python), npm (frontend), pytest, ruff, oxlint |
-| Planned | LangGraph, Gemini (`google-genai`), Server-Sent Events (`sse-starlette`) |
+| Planned | Gemini (`google-genai`), Server-Sent Events (`sse-starlette`) |
 
 ## Architecture overview
 
@@ -32,7 +32,7 @@ catalogue-bidding-marketplace/
 │   │   ├── db/          session, base, role seed, demo-data CLI
 │   │   ├── models/ schemas/ services/ repositories/
 │   │   ├── modules/     auth, categories, products (auctions, bidding, cart, orders: planned)
-│   │   ├── ai/          agents, orchestrator, tools, providers, schemas (planned)
+│   │   ├── ai/          agents, graph (state, PostgreSQL checkpointer), tools, providers, schemas
 │   │   ├── workers/
 │   │   └── main.py
 │   ├── migrations/      Alembic (0001 auth, 0002 catalogue)
@@ -201,7 +201,7 @@ Signed-in **BUYER** accounts can buy fixed-price products and settled auctions t
 
 ## AI foundation (knowledge retrieval)
 
-A provider-neutral AI layer and a shared RAG (retrieval-augmented generation) store on the existing PostgreSQL + pgvector database. It is infrastructure only: there are no buyer or seller assistants yet.
+A provider-neutral AI layer and a shared RAG (retrieval-augmented generation) store on the existing PostgreSQL + pgvector database. On top of it, two LangGraph agents are available (next section).
 
 - **Provider:** Gemini through the official `langchain-google-genai` integration; chat and embeddings are separate abstractions (`backend/app/ai/providers/`). Set `GEMINI_API_KEY` in `.env`; `LLM_MODEL` / `EMBEDDING_MODEL` may stay empty to use the defaults (`gemini-3.5-flash-lite`, `gemini-embedding-001`). Without a key the application runs normally and AI endpoints answer `503`.
 - **Knowledge:** `.txt` / `.md` documents are loaded with LangChain, split with `RecursiveCharacterTextSplitter`, embedded (768 dimensions) and stored with their metadata (audience `BUYER`/`SELLER`, category, type, publication status). Retrieval returns only `PUBLISHED` documents of the requested audience.
@@ -241,6 +241,15 @@ npm run lint
 npm run build
 ```
 
+## AI agents (LangGraph)
+
+Two agents run on the foundation above, with conversation state stored in PostgreSQL checkpoints:
+
+- **Search Agent** (buyers, `/assistant`, `POST /api/agents/search/chat`): finds and compares products from the live catalogue, explains hardware using buyer guides, remembers the conversation. Read-only: it cannot buy, bid or pay.
+- **Listing Agent** (sellers, `/seller/assistant`, `POST /api/agents/listing/chat`): builds a validated draft from natural language, asks for what is missing, writes a description from the facts the seller gave, answers listing-rule questions from seller guidelines. It never saves or publishes: the seller creates the listing in the normal form.
+
+Conversations belong to their creator and to one agent. Run the agent tests with `uv run pytest tests/test_agents.py`; a live check against Gemini (test database only) is `uv run python scripts/agents_live_smoke.py`. Details: [docs/architecture.md](docs/architecture.md) section 11b and [docs/api-reference.md](docs/api-reference.md).
+
 ## Current implementation status
 
 **Implemented:**
@@ -250,9 +259,10 @@ npm run build
 - Catalogue: categories, products and product images (migration `0002`), fixed-price and auction listings with business rules, draft/active/archived lifecycle, seller ownership, image upload and management, public search/filter/sort/pagination, seller dashboard and product form, minimal login/register pages, demo seed/reset.
 - Orders: persistent cart, Buy Now, checkout, auction-winner checkout, order history, simulated payment, stock reservation and release (migration `0004`), cart/orders pages and purchase controls.
 - AI foundation: provider abstraction (Gemini), pgvector knowledge store, ingestion, retrieval, grounded-answer validation, conversation-state tables (migration `0005`).
-- Tests: 449 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
+- AI agents: LangGraph Search Agent (buyers) and Listing Agent (sellers), PostgreSQL checkpointer (migration `0006`), `/api/agents/*`, chat pages.
+- Tests: 484 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
 
-**Planned, not implemented:** a real payment gateway, the buyer and seller AI agents (LangGraph orchestration), multi-process event delivery, admin UI for categories and role management, rate limiting, email verification and password reset.
+**Planned, not implemented:** a real payment gateway, product embeddings for semantic search, multi-process event delivery, admin UI for categories and role management, rate limiting, email verification and password reset.
 
 ## Documentation
 

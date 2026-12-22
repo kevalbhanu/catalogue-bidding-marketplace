@@ -1,4 +1,4 @@
-"""Migration 0005 downgrades cleanly (keeping pgvector and earlier tables) and
+"""Migrations 0005 and 0006 downgrade cleanly (keeping pgvector and earlier tables) and
 upgrades again. Runs only against the isolated *_test database."""
 
 from sqlalchemy import text
@@ -41,3 +41,15 @@ async def test_0005_downgrade_and_reupgrade(migrated_database: str, engine) -> N
         run_alembic("upgrade", "head")
     names, _ = await tables(migrated_database)
     assert NEW <= names
+
+
+async def test_0006_downgrade_and_reupgrade(migrated_database: str, engine) -> None:
+    run_alembic("downgrade", "0005")
+    try:
+        names, _ = await tables(migrated_database)
+        assert not {"agent_checkpoints", "agent_checkpoint_writes"} & names
+        assert "conversation_threads" in names  # earlier AI tables stay
+    finally:
+        run_alembic("upgrade", "head")
+    names, _ = await tables(migrated_database)
+    assert {"agent_checkpoints", "agent_checkpoint_writes"} <= names

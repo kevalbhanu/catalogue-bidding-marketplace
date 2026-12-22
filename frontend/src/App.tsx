@@ -7,11 +7,13 @@ import { AuthPage } from './pages/AuthPage'
 import { CartPage } from './pages/CartPage'
 import { CheckoutPage } from './pages/CheckoutPage'
 import { LandingPage } from './pages/LandingPage'
+import { ListingAssistantPage } from './pages/ListingAssistantPage'
 import { OrderDetailPage } from './pages/OrderDetailPage'
 import { OrdersPage } from './pages/OrdersPage'
 import { ProductDetailPage } from './pages/ProductDetailPage'
 import { ProductFormPage } from './pages/ProductFormPage'
 import { ProductsPage } from './pages/ProductsPage'
+import { SearchAssistantPage } from './pages/SearchAssistantPage'
 import { SellerProductsPage } from './pages/SellerProductsPage'
 
 function buyerOnly(element: ReactNode) {
@@ -40,6 +42,8 @@ export default function App() {
           path="/seller/products/:productId/edit"
           element={sellerOnly(<ProductFormPage />)}
         />
+        <Route path="/seller/assistant" element={<RequireRole roles={['SELLER']}><ListingAssistantPage /></RequireRole>} />
+        <Route path="/assistant" element={buyerOnly(<SearchAssistantPage />)} />
         <Route path="/cart" element={buyerOnly(<CartPage />)} />
         <Route path="/checkout" element={buyerOnly(<CheckoutPage />)} />
         <Route path="/orders" element={buyerOnly(<OrdersPage />)} />

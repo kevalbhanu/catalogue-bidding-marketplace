@@ -264,6 +264,15 @@ The vector width (768) is fixed in the model and migration; `EMBEDDING_DIMENSION
 
 Migration `0005` repeats `CREATE EXTENSION IF NOT EXISTS vector`; its downgrade drops the five tables and **keeps** the extension (and every earlier table). Verified on `marketplace_test` by `tests/test_ai_migration.py`.
 
+### Agent checkpoint tables (migration `0006`)
+
+| Table | Purpose | Key constraints |
+|---|---|---|
+| `agent_checkpoints` | One LangGraph checkpoint per graph step: serialized state (`checkpoint`, `checkpoint_metadata` as `bytea` with their serializer type), `parent_checkpoint_id` | PK `(thread_id, checkpoint_ns, checkpoint_id)`; `thread_id` -> `conversation_threads` `CASCADE` |
+| `agent_checkpoint_writes` | Pending writes of a step (`channel`, `value`, `task_id`, `idx`) | PK `(thread_id, checkpoint_ns, checkpoint_id, task_id, idx)`; `thread_id` -> `conversation_threads` `CASCADE` |
+
+Deleting a thread (or its user) removes its checkpoints. Checkpoint ids sort in creation order, which the saver uses to find the latest checkpoint and to roll a failed run back. Migration `0006` downgrades by dropping both tables only (verified on `marketplace_test`).
+
 ## Migrations
 
 | Revision | Content | Downgrade |

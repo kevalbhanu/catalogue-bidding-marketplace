@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     ai_max_document_bytes: int = Field(default=200_000, ge=1000)
     ai_max_context_chars: int = Field(default=6000, ge=500)  # prompt context budget
 
+    # Agents (Phase 7)
+    agent_max_products: int = Field(default=8, ge=1, le=20)  # products per answer
+    agent_history_messages: int = Field(default=12, ge=2, le=50)  # context window
+    agent_max_thread_messages: int = Field(default=200, ge=10)  # per conversation
+    agent_recursion_limit: int = Field(default=12, ge=3, le=50)  # graph step cap
+    agent_lock_timeout_seconds: int = Field(default=5, ge=1, le=60)  # busy thread
+
     # HS256 needs a key of at least 32 bytes; there is deliberately no default.
     jwt_secret_key: SecretStr
     jwt_access_token_expire_minutes: int = 30
