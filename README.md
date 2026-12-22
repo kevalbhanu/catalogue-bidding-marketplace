@@ -2,7 +2,7 @@
 
 A full-stack marketplace where users browse a product catalogue, bid in live auctions and find listings through AI-powered search.
 
-> **Status: Phase 1 (project foundation) only.** Authentication, catalogue, auctions, bidding, cart/checkout and AI agents are **planned for later phases and are not implemented yet**.
+> **Status: Phase 2 (database + authentication + RBAC).** The product catalogue, auctions, bidding, cart/checkout and AI agents are **planned for later phases and are not implemented yet**.
 
 ## Technology stack
 
@@ -78,6 +78,12 @@ The backend and Docker Compose both read the **root** `.env` (never committed). 
 | `APP_NAME`, `DEBUG` | App title / debug mode |
 | `CORS_ORIGINS` | JSON list of allowed frontend origins |
 | `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `GEMINI_API_KEY` | AI settings (unused until a later phase) |
+| `JWT_SECRET_KEY` | **Required**, at least 32 characters. Generate: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | Token and cookie lifetime (default 30) |
+| `COOKIE_SECURE` | `true` in production (HTTPS). Default `false` for local HTTP |
+| `COOKIE_SAMESITE` | `lax` (default), `strict` or `none`. `none` requires `COOKIE_SECURE=true` |
+| `COOKIE_DOMAIN` | Optional cookie domain; leave empty for host-only cookies |
+| `TEST_DATABASE_URL` | URL of the separate test database; its name must end in `_test` |
 
 Frontend: `VITE_API_BASE_URL` (default `http://localhost:8000/api`).
 
@@ -88,6 +94,16 @@ Frontend: `VITE_API_BASE_URL` (default `http://localhost:8000/api`).
 ```powershell
 docker compose up -d db
 docker compose ps        # STATUS should become "healthy"
+```
+
+## Database migrations
+
+```powershell
+cd backend
+uv run alembic current          # show the applied revision
+uv run alembic upgrade head     # apply migrations (creates tables, seeds roles, enables pgvector)
+uv run alembic downgrade -1     # revert the last migration (destructive: drops its tables)
+uv run alembic revision --autogenerate -m "describe change"   # after changing models
 ```
 
 ## Run the backend
@@ -110,10 +126,40 @@ npm run dev     # http://localhost:5173
 
 The landing page shows the API connection status (Connected / Disconnected / Checking), polled every 30 seconds.
 
+## Authentication and roles
+
+**Schema:** `users` (UUID id, unique lowercase email, Argon2 `hashed_password`, `is_active`, `token_version`, timestamps), `roles` (`BUYER`, `SELLER`, `ADMIN`) and `user_roles` (composite PK, cascading FKs). A user can hold several roles; every registration gets `BUYER`, and `SELLER`/`ADMIN` can only be granted by trusted backend code. See [docs/architecture.md](docs/architecture.md).
+
+**Flow:** register → login sets an HttpOnly `access_token` JWT cookie (HS256; claims `sub`, `exp`, `iat`, `jti`, `ver`) plus a readable `csrf_token` cookie → authenticated calls send cookies automatically → logout increments `token_version`, invalidating all earlier tokens.
+
+**Passwords:** Argon2id via `pwdlib`; hashes are never returned or logged. **Authorization:** `require_roles("ADMIN")` FastAPI dependency (401 if unauthenticated, 403 if no listed role is held).
+
+**CSRF:** state-changing authenticated requests (currently logout) must send the `X-CSRF-Token` header equal to the `csrf_token` cookie. The token is HMAC-signed, bound to the session's JWT `jti` and expires with it. Login sets it; `GET /api/auth/csrf` (needs auth) re-issues it.
+
+| Method | Path | Success | Purpose |
+|---|---|---|---|
+| POST | `/api/auth/register` | 201 | Create account (BUYER); 409 duplicate email; 422 invalid input |
+| POST | `/api/auth/login` | 200 | Set auth cookies; 401 on any failure |
+| GET | `/api/auth/csrf` | 200 | Return/issue the CSRF token |
+| POST | `/api/auth/logout` | 200 | Invalidate tokens, clear cookies (needs auth + CSRF) |
+| GET | `/api/auth/me` | 200 | Current user and roles (401 if unauthenticated) |
+
+**Try it in Swagger** (<http://localhost:8000/docs>): 1) `POST /api/auth/register`, 2) `POST /api/auth/login` (the browser stores the cookies), 3) `GET /api/auth/me`. For logout, call `GET /api/auth/csrf`, then in `POST /api/auth/logout` add the header `X-CSRF-Token` with that value (Swagger lists `X-CSRF-Token` as a parameter of that endpoint; the `csrf_token` cookie is sent by the browser).
+
+## Test database setup
+
+Tests run against real PostgreSQL in a separate database so development data is never touched. Create it once (safe, non-destructive):
+
+```powershell
+docker exec marketplace-db psql -U marketplace -d postgres -c "CREATE DATABASE marketplace_test"
+```
+
+Set `TEST_DATABASE_URL` in `.env` (see `.env.example`). The test run migrates that database automatically and aborts if the URL does not end in `_test` or equals `DATABASE_URL`.
+
 ## Tests and linting
 
 ```powershell
-# Backend (tests mock the database; no PostgreSQL needed)
+# Backend (needs PostgreSQL running and the marketplace_test database)
 cd backend
 uv run pytest -v
 uv run ruff check .
@@ -126,6 +172,8 @@ npm run build
 
 ## Current implementation status
 
-Done (Phase 1): project structure, FastAPI app with `/` and `/api/health`, async SQLAlchemy session, Alembic scaffold, Docker Compose PostgreSQL + pgvector, React landing page with API status, backend tests.
+Done (Phase 1): project structure, FastAPI app with `/` and `/api/health`, async SQLAlchemy session, Docker Compose PostgreSQL + pgvector, React landing page with API status.
 
-Not implemented yet: authentication and roles, product catalogue, auctions, real-time bidding, cart and checkout, AI search and listing generation, LangGraph agents, SSE, database models and migrations.
+Done (Phase 2): users/roles/user_roles schema and initial migration, role seeding, pgvector extension, registration, login, logout, `/me`, JWT HttpOnly cookie auth, CSRF protection for logout, `require_roles` authorization, PostgreSQL integration tests, frontend auth API service (no UI yet).
+
+Not implemented yet: login/registration UI, product catalogue, auctions, real-time bidding, cart and checkout, AI search and listing generation, LangGraph agents, SSE, admin role management, rate limiting, email verification and password reset.

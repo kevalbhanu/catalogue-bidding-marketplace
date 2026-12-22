@@ -1,6 +1,112 @@
 import os
+import subprocess
+import sys
+from collections.abc import AsyncIterator
+from pathlib import Path
+from urllib.parse import urlparse
 
-# Must be set before app modules import settings; never a real credential.
-os.environ.setdefault(
-    "DATABASE_URL", "postgresql+asyncpg://test:test@localhost:5432/test"
+import pytest
+from dotenv import dotenv_values
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
 )
+from sqlalchemy.pool import NullPool
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+_ROOT_ENV = dotenv_values(BACKEND_DIR.parent / ".env")
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or _ROOT_ENV.get(
+    "TEST_DATABASE_URL"
+)
+_DEV_DATABASE_URL = _ROOT_ENV.get("DATABASE_URL")
+
+
+def _database_name(url: str | None) -> str:
+    return urlparse(url or "").path.lstrip("/")
+
+
+def assert_safe_test_database() -> str:
+    """Refuse to run unless the URL clearly targets a dedicated *_test database."""
+    name = _database_name(TEST_DATABASE_URL)
+    if not TEST_DATABASE_URL or not name.endswith("_test"):
+        pytest.exit(
+            "TEST_DATABASE_URL must be set and name a database ending in '_test'", 2
+        )
+    if name == _database_name(_DEV_DATABASE_URL):
+        pytest.exit(
+            "TEST_DATABASE_URL must differ from the development DATABASE_URL", 2
+        )
+    return TEST_DATABASE_URL
+
+
+# The app's own settings must never see the development database or real secret.
+os.environ["DATABASE_URL"] = (
+    TEST_DATABASE_URL or "postgresql+asyncpg://test:test@localhost:5432/unset_test"
+)
+os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-0123456789-abcdefghij"
+os.environ["JWT_ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
+os.environ["COOKIE_SECURE"] = "false"
+os.environ["COOKIE_SAMESITE"] = "lax"
+os.environ.pop("COOKIE_DOMAIN", None)
+
+
+def run_alembic(*args: str) -> None:
+    assert_safe_test_database()
+    subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        cwd=BACKEND_DIR,
+        env=os.environ.copy(),
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture(scope="session")
+def migrated_database() -> str:
+    url = assert_safe_test_database()
+    run_alembic("upgrade", "head")
+    return url
+
+
+async def _truncate_users(engine: AsyncEngine) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(text("TRUNCATE users CASCADE"))  # roles are kept
+
+
+@pytest.fixture
+async def engine(migrated_database: str) -> AsyncIterator[AsyncEngine]:
+    test_engine = create_async_engine(migrated_database, poolclass=NullPool)
+    await _truncate_users(test_engine)
+    yield test_engine
+    await _truncate_users(test_engine)
+    await test_engine.dispose()
+
+
+@pytest.fixture
+def session_maker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(engine, expire_on_commit=False)
+
+
+@pytest.fixture
+async def client(
+    session_maker: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncClient]:
+    # Imported here so the environment above is in place before settings load.
+    from app.db.session import get_db
+    from app.main import app
+
+    async def override_get_db() -> AsyncIterator[AsyncSession]:
+        async with session_maker() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport, base_url="http://localhost"
+    ) as http_client:
+        yield http_client
+    app.dependency_overrides.clear()

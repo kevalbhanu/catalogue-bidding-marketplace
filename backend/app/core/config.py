@@ -1,6 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal, Self
 
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/app/core/config.py -> repository root is three levels above this package
@@ -12,6 +14,7 @@ class Settings(BaseSettings):
         env_file=ROOT_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,  # never echo secrets in validation errors
     )
 
     app_name: str = "Catalogue Bidding Marketplace"
@@ -24,6 +27,36 @@ class Settings(BaseSettings):
     embedding_provider: str = "gemini"
     embedding_model: str = ""
     gemini_api_key: str = ""
+
+    # HS256 needs a key of at least 32 bytes; there is deliberately no default.
+    jwt_secret_key: SecretStr
+    jwt_access_token_expire_minutes: int = 30
+    cookie_secure: bool = False
+    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    cookie_domain: str | None = None
+
+    @field_validator("jwt_secret_key")
+    @classmethod
+    def _check_secret_length(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value()) < 32:
+            raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
+        return value
+
+    @field_validator("cookie_samesite", mode="before")
+    @classmethod
+    def _lowercase_samesite(cls, value: object) -> object:
+        return value.lower() if isinstance(value, str) else value
+
+    @field_validator("cookie_domain", mode="before")
+    @classmethod
+    def _empty_domain_is_none(cls, value: object) -> object:
+        return value or None
+
+    @model_validator(mode="after")
+    def _samesite_none_requires_secure(self) -> Self:
+        if self.cookie_samesite == "none" and not self.cookie_secure:
+            raise ValueError("COOKIE_SAMESITE=none requires COOKIE_SECURE=true")
+        return self
 
 
 @lru_cache
