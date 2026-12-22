@@ -60,9 +60,13 @@ ONLY facts the seller explicitly stated.
 Rules:
 - Never guess or fill in specifications, condition, warranty, brand, capacity, price, \
 stock or dates. If the seller did not state a value, leave the field null.
+- title: a short name built only from the product words the seller used (for example \
+"Gaming Laptop 16GB RAM 512GB SSD RTX"). Do not add a brand or model they did not state.
 - category_name must be exactly one of the listed categories, or null.
 - specifications: name/value pairs the seller stated (for example "RAM" = "16 GB", \
-"Condition" = "Used", "Warranty" = "6 months"). Copy values as the seller wrote them.
+"Condition" = "Used", "Warranty" = "6 months"). Extract every stated one (for example \
+"16GB RAM" and "512GB SSD" give RAM = "16GB" and Storage = "512GB SSD"; "RTX graphics" \
+gives Graphics = "RTX"). Copy values as the seller wrote them.
 - auction times only when the seller gave an explicit date and time; use ISO-8601 with \
 a UTC offset. Otherwise null.
 - seller_description: the seller's own description text, copied verbatim, if they gave one.

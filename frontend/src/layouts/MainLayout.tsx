@@ -34,7 +34,7 @@ export function MainLayout({ children }: { children: ReactNode }) {
                 {cart.data ? ` (${cart.data.item_count})` : ''}
               </NavLink>
               <NavLink to="/orders">Orders</NavLink>
-              <NavLink to="/assistant">Assistant</NavLink>
+              <NavLink to="/assistant">Shopping assistant</NavLink>
             </>
           )}
           {user ? (

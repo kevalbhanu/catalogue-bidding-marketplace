@@ -909,6 +909,81 @@ async def test_listing_follow_up_refines_the_persisted_draft(env) -> None:
     assert detail["draft"]["price"] == "45000.00" and len(detail["messages"]) == 4
 
 
+async def test_gaming_laptop_request_gets_listing_questions_not_buyer_text(env) -> None:
+    await make_category(env.sm, "Laptops")
+    headers = await seller(env)
+    ask = "Help me create a fixed-price listing for a gaming laptop with 16GB RAM, 512GB SSD and RTX graphics."
+    specs = [
+        SpecItem(name="RAM", value="16GB"),
+        SpecItem(name="Storage", value="512GB SSD"),
+        SpecItem(name="Graphics", value="RTX"),
+    ]
+    script = env.install(
+        Script(
+            ListingExtraction=[
+                extraction(
+                    title="Gaming Laptop 16GB RAM 512GB SSD RTX",
+                    listing_type="FIXED_PRICE",
+                    specifications=specs,
+                ),
+                extraction(price=95000, stock=4, category_name="Laptops"),
+            ],
+            DescriptionDraft=DescriptionDraft(description="Gaming laptop."),
+            SearchPlan=plan(intent="ACTION_REQUEST"),
+        )
+    )
+    first = (await chat(env, headers, ask, agent="listing")).json()
+    assert "can't buy, bid, pay" not in first["message"]  # buyer assistant text
+    assert first["ready"] is False and {"price", "stock"} <= set(first["missing"])
+    assert "How many units" in first["message"]
+    assert first["draft"]["title"].startswith("Gaming Laptop")
+    assert first["draft"]["specifications"]["RAM"] == "16GB"
+    second = (
+        await chat(
+            env,
+            headers,
+            "The price is Rs 95000 and I have 4 units in stock.",
+            thread_id=first["thread_id"],
+            agent="listing",
+        )
+    ).json()
+    assert second["draft"]["title"] == first["draft"]["title"]  # kept from turn one
+    assert second["draft"]["specifications"] == first["draft"]["specifications"]
+    assert second["draft"]["price"] == "95000.00" and second["draft"]["stock"] == 4
+    assert second["ready"] is True and "not published" in second["message"]
+    assert await count(env, Product) == 0  # a draft for review only
+    assert script.count("SearchPlan") == 0  # the buyer graph never ran
+
+
+async def test_the_two_assistants_keep_their_own_threads_and_wording(env) -> None:
+    await make_category(env.sm, "Laptops")
+    # Like the real seller accounts: registration gives BUYER, the grant adds SELLER.
+    seller_headers = await sign_in(
+        env.client, env.sm, "both@example.com", (RoleName.BUYER, RoleName.SELLER)
+    )
+    env.install(
+        Script(
+            ListingExtraction=extraction(title="Dell Latitude 7420"),
+            DescriptionDraft=DescriptionDraft(description="Dell laptop."),
+            SearchPlan=plan(intent="ACTION_REQUEST"),
+        )
+    )
+    # The shopping assistant (BUYER) refuses to create listings; that text is its own.
+    buyer_reply = (
+        await chat(env, seller_headers, "create a listing", agent="search")
+    ).json()
+    assert "can't buy, bid, pay" in buyer_reply["message"]
+    listing = (
+        await chat(env, seller_headers, "Selling a Dell Latitude 7420", agent="listing")
+    ).json()
+    assert "can't buy, bid, pay" not in listing["message"]
+    # A shopping-assistant thread cannot be continued by the listing assistant.
+    wrong = await chat(
+        env, seller_headers, "more", thread_id=buyer_reply["thread_id"], agent="listing"
+    )
+    assert wrong.status_code == 404
+
+
 async def test_listing_uses_seller_guidelines_only(env) -> None:
     await make_category(env.sm, "Laptops")
     await ingest(
