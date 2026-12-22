@@ -2,7 +2,7 @@
 
 A full-stack marketplace where sellers list products at a fixed price or as timed auctions and visitors browse, search, filter and sort the catalogue.
 
-> **Implemented:** accounts and role-based access control, product catalogue (categories, listings, images, search). **Planned, not implemented:** bidding and auction closing, cart/checkout/payments, AI search and agents. See [docs/project-overview.md](docs/project-overview.md).
+> **Implemented:** accounts and role-based access control, product catalogue (categories, listings, images, search), auctions with real-time bidding and settlement, cart, checkout and simulated payments, a Gemini-powered RAG knowledge store, and two LangGraph AI agents (buyer Search Agent, seller Listing Agent). **Not implemented:** see [Current implementation status](#current-implementation-status) and [docs/known-limitations-and-future-improvements.md](docs/known-limitations-and-future-improvements.md). Details: [docs/project-overview.md](docs/project-overview.md).
 
 ## Technology stack
 
@@ -12,12 +12,12 @@ A full-stack marketplace where sellers list products at a fixed price or as time
 | Backend | Python 3.12, FastAPI, Uvicorn, SQLAlchemy 2 (async) + asyncpg, Alembic, Pydantic Settings |
 | Database | PostgreSQL 16 + pgvector (Docker image `pgvector/pgvector:pg16`) |
 | Tooling | uv (Python), npm (frontend), pytest, ruff, oxlint |
-| Planned | Gemini (`google-genai`), Server-Sent Events (`sse-starlette`) |
+| AI and realtime | Gemini via `langchain-google-genai`, LangGraph, pgvector, Server-Sent Events (`sse-starlette`) |
 
 ## Architecture overview
 
 A **modular monolith**: one FastAPI service, one PostgreSQL database, and a separate React SPA.
-Implemented modules live under `backend/app/modules/` (auth, categories, products). The packages for auctions, bidding, cart, orders and AI (`backend/app/ai/`) are empty placeholders for planned work. All database access is asynchronous. Configuration comes from a single root `.env` file.
+Feature modules live under `backend/app/modules/` (auth, categories, products, auctions, cart, orders, ai, agents); services, repositories, models and schemas are shared layers, and AI code (providers, RAG, LangGraph agents, tools) lives in `backend/app/ai/`. All database access is asynchronous. Configuration comes from a single root `.env` file.
 
 ## Folder structure
 
@@ -31,11 +31,11 @@ catalogue-bidding-marketplace/
 │   │   ├── core/        settings, security, dependencies, errors, slug
 │   │   ├── db/          session, base, role seed, demo-data CLI
 │   │   ├── models/ schemas/ services/ repositories/
-│   │   ├── modules/     auth, categories, products (auctions, bidding, cart, orders: planned)
+│   │   ├── modules/     auth, categories, products, auctions, cart, orders, ai, agents
 │   │   ├── ai/          agents, graph (state, PostgreSQL checkpointer), tools, providers, schemas
 │   │   ├── workers/
 │   │   └── main.py
-│   ├── migrations/      Alembic (0001 auth, 0002 catalogue)
+│   ├── migrations/      Alembic (0001 auth ... 0006 agent checkpoints)
 │   ├── tests/
 │   └── pyproject.toml, uv.lock, alembic.ini
 ├── docs/
@@ -119,6 +119,8 @@ uv run uvicorn app.main:app --reload --port 8000
 - Health check: <http://localhost:8000/api/health> (200 when PostgreSQL is reachable, 503 otherwise)
 - **API docs: <http://localhost:8000/docs>**
 
+> **Local-development defaults.** `DEBUG` defaults to `true`, and the interactive API documentation is served at `/docs`. These defaults suit local development and demonstrations; review them before any production deployment (set `DEBUG=false` and `COOKIE_SECURE=true` behind HTTPS, and restrict access to `/docs` at the deployment layer; the application has no setting to switch the docs off).
+
 ## Run the frontend
 
 ```powershell
@@ -148,6 +150,48 @@ The landing page shows the API connection status (Connected / Disconnected / Che
 
 **Try it in Swagger** (<http://localhost:8000/docs>): 1) `POST /api/auth/register`, 2) `POST /api/auth/login` (the browser stores the cookies), 3) `GET /api/auth/me`. For logout, call `GET /api/auth/csrf`, then in `POST /api/auth/logout` add the header `X-CSRF-Token` with that value (Swagger lists `X-CSRF-Token` as a parameter of that endpoint; the `csrf_token` cookie is sent by the browser).
 
+## Accounts and roles (for reviewers)
+
+There is no default or demo login. Every account is created by registering; the extra roles are granted from the command line.
+
+**Prerequisites:** PostgreSQL running (`docker compose up -d db`), backend dependencies installed, migrations applied (`uv run alembic upgrade head`), the root `.env` configured, and the backend and frontend running. Run every `uv run ...` command below from the `backend/` directory.
+
+**Buyer**
+1. Open <http://localhost:5173/register> and register with full name, email and password.
+2. Sign in at <http://localhost:5173/login>.
+
+Public registration always assigns the `BUYER` role and rejects any other field, so nobody can give themselves `SELLER` or `ADMIN` through the website or the API.
+
+**Seller** (there is no separate seller registration)
+1. Register a normal account as above.
+2. Grant it the role, using the email you registered (the address below is an example):
+
+```powershell
+uv run python -m app.db.demo grant-role seller@example.com SELLER
+```
+
+3. Sign out and sign in again so the new role is picked up.
+
+**Admin** (no admin account is created automatically)
+1. Register another normal account.
+2. Grant it the role, using that account's email (example address):
+
+```powershell
+uv run python -m app.db.demo grant-role admin@example.com ADMIN
+```
+
+3. Sign out and sign in again.
+
+**Seed the AI knowledge (RAG).** With an admin account in place and a valid `GEMINI_API_KEY` in `.env`, load the sample documents:
+
+```powershell
+uv run python -m app.ai.seed_knowledge
+```
+
+This publishes the sample buyer guides (used by the Search Assistant for hardware and buying explanations) and the seller guidelines and policies (used by the Listing Assistant). It stops with a message if no `ADMIN` user exists.
+
+**Roles are separate.** `grant-role` adds a role and does not remove others, but a role never implies another: the knowledge-management API (`/api/ai/*`, API only, no UI) and category administration need `ADMIN`; the Search Assistant (`/assistant`) needs `BUYER`; the Listing Assistant (`/seller/assistant`) needs `SELLER`. An admin-only account cannot use the assistants. Use three separate accounts (buyer, seller, admin) for demonstrations.
+
 ## Product catalogue
 
 Sellers create fixed-price or auction listings (draft → active → archived), upload images (JPEG/PNG/WebP, ≤ 5 MB, max 8, stored under `backend/uploads/products`), and everyone can search, filter, sort and paginate active products. Details: [docs/api-reference.md](docs/api-reference.md), [docs/database-design.md](docs/database-design.md).
@@ -160,7 +204,7 @@ Sellers create fixed-price or auction listings (draft → active → archived), 
 | `GET /api/seller/products`, `POST /api/products`, `GET /api/products/{id}/manage`, `PATCH /api/products/{id}`, `DELETE /api/products/{id}` (archives) | SELLER (owner) / ADMIN for manage |
 | `POST /api/products/{id}/images`, `PUT …/images/order`, `PUT …/images/{image_id}/primary`, `DELETE …/images/{image_id}` | SELLER (owner) / ADMIN |
 
-Frontend routes: `/products`, `/products/:productId`, `/login`, `/register`, `/seller/products`, `/seller/products/new`, `/seller/products/:productId/edit`.
+Frontend routes: `/products`, `/products/:productId`, `/login`, `/register`, `/seller/products`, `/seller/products/new`, `/seller/products/:productId/edit`, `/cart`, `/checkout`, `/orders`, `/orders/:orderId`, `/assistant` (buyer Search Assistant), `/seller/assistant` (seller Listing Assistant).
 
 **Demo data** (33 catalogue products plus 6 demo auctions with bid history, in 5 categories, deterministic IDs, no images):
 
@@ -206,7 +250,7 @@ A provider-neutral AI layer and a shared RAG (retrieval-augmented generation) st
 - **Provider:** Gemini through the official `langchain-google-genai` integration; chat and embeddings are separate abstractions (`backend/app/ai/providers/`). Set `GEMINI_API_KEY` in `.env`; `LLM_MODEL` / `EMBEDDING_MODEL` may stay empty to use the defaults (`gemini-3.5-flash-lite`, `gemini-embedding-001`). Without a key the application runs normally and AI endpoints answer `503`.
 - **Knowledge:** `.txt` / `.md` documents are loaded with LangChain, split with `RecursiveCharacterTextSplitter`, embedded (768 dimensions) and stored with their metadata (audience `BUYER`/`SELLER`, category, type, publication status). Retrieval returns only `PUBLISHED` documents of the requested audience.
 - **API (ADMIN only):** `GET /api/ai/status`, `POST|GET /api/ai/knowledge/documents`, `GET|PATCH|DELETE /api/ai/knowledge/documents/{id}`, `POST /api/ai/knowledge/search`, `POST /api/ai/knowledge/ask`. See [docs/api-reference.md](docs/api-reference.md).
-- **Sample data:** six demo documents in `backend/app/ai/knowledge_samples/`. Load them with an admin account present and a key configured:
+- **Sample data:** six demo documents in `backend/app/ai/knowledge_samples/`. Load them with an admin account present and a key configured (see [Accounts and roles](#accounts-and-roles-for-reviewers)):
 
 ```powershell
 cd backend
