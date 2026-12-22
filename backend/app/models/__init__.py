@@ -1,6 +1,20 @@
 from app.db.base import Base
 from app.models.auction import Auction, AuctionStatus, Bid
 from app.models.category import Category
+from app.models.conversation import (
+    ConversationMessage,
+    ConversationThread,
+    MessageRole,
+    UserAIPreference,
+)
+from app.models.knowledge import (
+    VECTOR_DIMENSIONS,
+    KnowledgeAudience,
+    KnowledgeChunk,
+    KnowledgeDocType,
+    KnowledgeDocument,
+    KnowledgeStatus,
+)
 from app.models.order import (
     Cart,
     CartItem,
@@ -16,6 +30,7 @@ from app.models.user import User
 from app.models.user_role import user_roles
 
 __all__ = [
+    "VECTOR_DIMENSIONS",
     "Auction",
     "AuctionStatus",
     "Base",
@@ -23,7 +38,15 @@ __all__ = [
     "Cart",
     "CartItem",
     "Category",
+    "ConversationMessage",
+    "ConversationThread",
+    "KnowledgeAudience",
+    "KnowledgeChunk",
+    "KnowledgeDocType",
+    "KnowledgeDocument",
+    "KnowledgeStatus",
     "ListingType",
+    "MessageRole",
     "MockPayment",
     "Order",
     "OrderItem",
@@ -35,5 +58,6 @@ __all__ = [
     "Role",
     "RoleName",
     "User",
+    "UserAIPreference",
     "user_roles",
 ]

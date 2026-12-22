@@ -23,7 +23,7 @@ npm run lint
 npm run build
 ```
 
-## Automated coverage (355 tests)
+## Automated coverage (449 tests)
 
 Counts come from `pytest --collect-only`; parametrised cases are counted individually.
 
@@ -50,6 +50,21 @@ Counts come from `pytest --collect-only`; parametrised cases are counted individ
 | `test_checkout.py` | 28 | Cart checkout (order fields, stock deducted, cart cleared, snapshot); empty cart; price taken at checkout; each unavailable case revalidated; multi-line atomic rollback; failure injected mid-transaction leaves nothing behind; mixed-currency guard; idempotent replay, per-buyer keys and rejection of a key reused for a different request; access control; Buy Now requires a key (422) and a new key is a new order; CORS allows the header; DB rejects contradictory status/payment states; Buy Now (database prices, extra fields rejected, ineligible products, replay, access control); auction-winner checkout (winning amount, non-winner 403, unsettled, reserve not met, no bids, retry after cancel, one live order, status endpoint, access control) |
 | `test_payments.py` | 18 | Success and failure; stock restored once; repeated requests create no second payment; a success is never downgraded and a paid order cannot be cancelled; amount/currency mismatch; clients cannot set payment or order state; other buyers get 404; cancel releases stock once; a restocked product; order list pagination and isolation; response fields (no internal data); snapshots survive product edits and deletion; a sold-out active listing stays editable without making it purchasable; a stale stock edit is refused with 409 and an unrelated edit never touches stock |
 | `test_order_concurrency.py` | 13 | Real concurrent clients on separate connections: last unit, 8 buyers for 3 units, 6 cart checkouts for 3 units, double-submitted checkout, concurrent same-key retries (checkout and Buy Now), opposite-order carts (no deadlock), a checkout blocked on a held product lock that then sees the reduced stock, racing success/failure payments (one winner, one payment row, consistent stock), cancel racing payment, six concurrent auction purchases (one order), one key used concurrently on two different products (one order, never a 500), six concurrent duplicate Buy Now requests with one key (one order), a seller stock edit racing a checkout (the sale is never overwritten) |
+
+## AI foundation tests (94 tests)
+
+No test calls Gemini: providers are replaced by `tests/ai_fakes.py` (a deterministic hashing embedder with 768 dimensions and a scripted chat model), and the test environment blanks `GEMINI_API_KEY`. Vector search, constraints and cascades run against real PostgreSQL + pgvector.
+
+* `test_ai_units.py` (no database): provider defaults and protocol conformance, missing key, unknown provider, settings validation, retry behaviour (transient retried and bounded, permanent not retried, timeouts, status classification, vendor text not leaked), input validation, injection heuristics, prompt neutralising and context budget, grounded-answer validation, loader and chunking rules.
+* `test_ai_knowledge.py`: authorization matrix (401 / 403 for buyer and seller / CSRF), status without secrets, ingestion persistence (chunks, metadata, vectors), idempotent and changed re-ingestion, duplicate text, invalid and oversized input, provider failure leaving the previous version intact, dimension mismatch, retrieval ranking on the sample dataset, buyer/seller separation, category and type filters, exclusion of `DRAFT` and `ARCHIVED` documents, `top_k` limits, lifecycle (list, get, patch, delete with cascade), grounded answers (valid, fabricated citation, no context skips the model, provider failure, unconfigured provider), and conversation persistence with ownership.
+* `test_ai_migration.py`: `0005` downgrade keeps pgvector and earlier tables; upgrade again.
+
+* Embedding-model compatibility: after a model change retrieval and answering return `409` without an embedding or chat call; re-ingesting one document makes only it retrievable; an empty store is an empty result, not a conflict.
+* Unknown or retired model names classify as a configuration error.
+
+**Live provider check (manual, outside the suite):** `uv run python scripts/ai_live_smoke.py` uses the configured key against the isolated `*_test` database and cleans up after itself. It prints model names, dimensions and results, never the key.
+
+**Not covered by automation:** live Gemini calls, retrieval quality with real embeddings, and the faithfulness of generated prose.
 
 ## Not covered by automated tests
 * **Frontend:** there are no unit or end-to-end tests. The frontend is type-checked (`tsc -b` in the build) and linted (oxlint). Adding Vitest and Testing Library is listed under improvements.

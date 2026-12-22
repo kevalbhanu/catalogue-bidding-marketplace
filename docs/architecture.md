@@ -107,6 +107,22 @@ Detailed documents: [backend-architecture.md](backend-architecture.md), [databas
 * **Payment is simulated** behind a small provider class; a real gateway would replace that class and drop the `simulate` field.
 * **Snapshots:** order lines copy title and price, so history is unaffected by later catalogue changes.
 
+## 11a. AI foundation
+
+`app/ai` holds everything provider- or LangChain-specific; services and routers depend only on the interfaces in `app/ai/providers/base.py`.
+
+```
+router (ADMIN) -> knowledge_service / rag_service -> repositories -> PostgreSQL + pgvector
+                         |-> EmbeddingProvider / ChatProvider (Gemini via LangChain, behind retries and timeouts)
+```
+
+* **Providers.** `ChatProvider` and `EmbeddingProvider` are separate protocols. A registry in `providers/factory.py` maps the configured name to an implementation and caches one client per process; FastAPI dependencies expose them so tests substitute fakes. Retries, timeouts and error translation live in `providers/resilience.py`, so the vendor SDK never appears outside `providers/gemini.py`.
+* **Ingestion.** Load (langchain-core `Blob`, UTF-8) -> split (`RecursiveCharacterTextSplitter`) -> embed in batches -> store document, chunks and vectors in one transaction. Embedding happens before any row is locked.
+* **Retrieval.** Query embedding -> cosine-distance search over `knowledge_chunks` joined to `knowledge_documents`, always filtered to `PUBLISHED` and one audience (optionally category and document type).
+* **Why not `langchain-postgres`/PGVector.** It needs a second driver and its own schema, and cannot take part in the document lifecycle (versioning, publication, atomic replacement) that this schema models with ordinary SQLAlchemy tables.
+* **Answering.** `rag_service` retrieves, builds a prompt that marks documents as untrusted data, asks for structured output (`GroundedAnswer`), and validates citations against what was retrieved. Output is text only: no AI result changes authorization or business state.
+* **Conversation state.** `conversation_threads` / `conversation_messages` store short-term context; `user_ai_preferences` stores long-term preferences separately. `ConversationState` (`app/ai/conversation.py`) is a LangGraph state schema (`add_messages` reducer, `thread_id`). A LangGraph checkpointer is deliberately not wired in yet.
+
 ## 11. Technology stack
 
 Versions are the installed versions from `backend/uv.lock` and `frontend/package-lock.json`.

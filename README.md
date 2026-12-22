@@ -77,7 +77,7 @@ The backend and Docker Compose both read the **root** `.env` (never committed). 
 | `DATABASE_URL` | `postgresql+asyncpg://user:password@localhost:5432/db`. Keep the password in sync with `POSTGRES_PASSWORD`. |
 | `APP_NAME`, `DEBUG` | App title / debug mode |
 | `CORS_ORIGINS` | JSON list of allowed frontend origins |
-| `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `GEMINI_API_KEY` | AI settings (unused; reserved for planned AI features) |
+| `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `GEMINI_API_KEY` | AI provider and model settings (empty models use the defaults); tuning variables are listed in `.env.example` and [docs/deployment-and-configuration.md](docs/deployment-and-configuration.md) |
 | `JWT_SECRET_KEY` | **Required**, at least 32 characters. Generate: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | Token and cookie lifetime (default 30) |
 | `COOKIE_SECURE` | `true` in production (HTTPS). Default `false` for local HTTP |
@@ -199,6 +199,23 @@ Signed-in **BUYER** accounts can buy fixed-price products and settled auctions t
 * A buyer cannot buy their own listing. Prices, totals and statuses are always computed by the server.
 * Details: [docs/api-reference.md](docs/api-reference.md), [docs/application-workflows.md](docs/application-workflows.md), [docs/database-design.md](docs/database-design.md).
 
+## AI foundation (knowledge retrieval)
+
+A provider-neutral AI layer and a shared RAG (retrieval-augmented generation) store on the existing PostgreSQL + pgvector database. It is infrastructure only: there are no buyer or seller assistants yet.
+
+- **Provider:** Gemini through the official `langchain-google-genai` integration; chat and embeddings are separate abstractions (`backend/app/ai/providers/`). Set `GEMINI_API_KEY` in `.env`; `LLM_MODEL` / `EMBEDDING_MODEL` may stay empty to use the defaults (`gemini-3.5-flash-lite`, `gemini-embedding-001`). Without a key the application runs normally and AI endpoints answer `503`.
+- **Knowledge:** `.txt` / `.md` documents are loaded with LangChain, split with `RecursiveCharacterTextSplitter`, embedded (768 dimensions) and stored with their metadata (audience `BUYER`/`SELLER`, category, type, publication status). Retrieval returns only `PUBLISHED` documents of the requested audience.
+- **API (ADMIN only):** `GET /api/ai/status`, `POST|GET /api/ai/knowledge/documents`, `GET|PATCH|DELETE /api/ai/knowledge/documents/{id}`, `POST /api/ai/knowledge/search`, `POST /api/ai/knowledge/ask`. See [docs/api-reference.md](docs/api-reference.md).
+- **Sample data:** six demo documents in `backend/app/ai/knowledge_samples/`. Load them with an admin account present and a key configured:
+
+```powershell
+cd backend
+uv run python -m app.ai.seed_knowledge
+```
+
+- **Tests** use fake providers and never call Gemini. A separate manual script, `uv run python scripts/ai_live_smoke.py` (from `backend/`), checks the real provider end to end against the `*_test` database.
+- **Changing `EMBEDDING_MODEL`** requires re-ingesting knowledge documents; documents embedded with another model are not searched.
+
 ## Test database setup
 
 Tests run against real PostgreSQL in a separate database so development data is never touched. Create it once (safe, non-destructive):
@@ -232,9 +249,10 @@ npm run build
 - Auctions: bidding with a transactional minimum-increment rule, anti-sniping, reserve-price settlement by a background worker, bid history, Server-Sent Events, auction panel on the product page (migration `0003`), prices in INR.
 - Catalogue: categories, products and product images (migration `0002`), fixed-price and auction listings with business rules, draft/active/archived lifecycle, seller ownership, image upload and management, public search/filter/sort/pagination, seller dashboard and product form, minimal login/register pages, demo seed/reset.
 - Orders: persistent cart, Buy Now, checkout, auction-winner checkout, order history, simulated payment, stock reservation and release (migration `0004`), cart/orders pages and purchase controls.
-- Tests: 355 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
+- AI foundation: provider abstraction (Gemini), pgvector knowledge store, ingestion, retrieval, grounded-answer validation, conversation-state tables (migration `0005`).
+- Tests: 449 PostgreSQL integration and unit tests (see [docs/testing-strategy.md](docs/testing-strategy.md)).
 
-**Planned, not implemented:** a real payment gateway, AI search and agents (Gemini, LangGraph), multi-process event delivery, admin UI for categories and role management, rate limiting, email verification and password reset.
+**Planned, not implemented:** a real payment gateway, the buyer and seller AI agents (LangGraph orchestration), multi-process event delivery, admin UI for categories and role management, rate limiting, email verification and password reset.
 
 ## Documentation
 

@@ -22,7 +22,10 @@ The project currently targets **local development**. There is no production depl
 | `AUCTION_ANTI_SNIPE_WINDOW_SECONDS` | no | 120 | A valid bid this close to the end extends the auction; 0 disables extension; must be ≥ 0 |
 | `AUCTION_ANTI_SNIPE_EXTENSION_SECONDS` | no | 120 | Length of each extension; must be > 0 |
 | `AUCTION_WORKER_INTERVAL_SECONDS` | no | 5 | Pause between worker iterations; must be > 0 |
-| `LLM_*`, `EMBEDDING_*`, `GEMINI_API_KEY` | no | – | Placeholders for planned AI features; unused |
+| `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `GEMINI_API_KEY` | no | `gemini`, built-in defaults, empty | AI provider and models. Empty models use `gemini-3.5-flash-lite` / `gemini-embedding-001`; without a key AI endpoints answer `503` and the rest of the application is unaffected |
+| `LLM_TEMPERATURE`, `LLM_MAX_OUTPUT_TOKENS`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`, `AI_RETRY_BASE_DELAY_SECONDS` | no | `0.2`, `1024`, `30`, `2`, `0.5` | Generation and resilience limits |
+| *(note)* | | | Changing `EMBEDDING_MODEL` requires re-ingesting every knowledge document; documents embedded with another model are excluded from retrieval. Changing `LLM_MODEL` needs only a restart |
+| `EMBEDDING_DIMENSIONS`, `EMBEDDING_BATCH_SIZE`, `RAG_CHUNK_SIZE`, `RAG_CHUNK_OVERLAP`, `RAG_TOP_K`, `RAG_MAX_TOP_K`, `RAG_MIN_SCORE`, `RAG_MAX_CHUNKS_PER_DOCUMENT`, `AI_MAX_QUERY_CHARS`, `AI_MAX_DOCUMENT_BYTES`, `AI_MAX_CONTEXT_CHARS` | no | `768`, `32`, `800`, `100`, `4`, `10`, `0.0`, `150`, `1000`, `200000`, `6000` | Retrieval and input limits. `EMBEDDING_DIMENSIONS` must equal the `vector(768)` column width |
 
 Frontend: `frontend/.env` → `VITE_API_BASE_URL` (default `http://localhost:8000/api`). Image URLs are built from this value by removing the trailing `/api`.
 

@@ -52,12 +52,23 @@ No rate limiting or login lockout; no password reset/email verification; logout 
 * Clock: all decisions use the application server's clock; the database server clock is not compared.
 * Not load-tested; the concurrency tests race a handful of bidders.
 
+### AI foundation
+* **No live-provider verification in CI.** All tests use fakes. `backend/scripts/ai_live_smoke.py` is a separate manual script (real key and network, isolated `*_test` database) covering embedding, chat, ingestion, retrieval, grounded answers and failure handling.
+* **Model availability is outside the code.** Google retires model names (for example `gemini-2.5-flash` returned 404 "no longer available to new users" for a current key). The built-in defaults may therefore go stale; set `LLM_MODEL` / `EMBEDDING_MODEL` explicitly. A retired or misspelt name is reported as a `503` configuration error.
+* **Retrieval is vector-only.** No keyword or hybrid search, no re-ranking, no query rewriting; quality depends on the embedding model and on chunking (`RAG_CHUNK_SIZE`, `RAG_CHUNK_OVERLAP`).
+* **Fixed vector width.** `vector(768)` is part of the schema; another width needs a migration and re-ingestion. Changing `EMBEDDING_MODEL` makes existing documents unsearchable (retrieval returns `409`, or skips them if some are current) until each is re-ingested; ingestion re-embeds automatically because the stored model differs.
+* **Text formats only.** `.txt` and `.md`; no PDF, HTML or image extraction.
+* **Injection defence is partial.** The pattern scan is a heuristic and the prompt instruction is advisory; the actual safeguard is that model output cannot act. Citation validation cannot prove that prose is faithful to its sources.
+* **Knowledge management is API-only** (no admin UI), and retries are per call without a circuit breaker or rate limiter.
+* **Conversation state is stored but not yet driven.** Threads and messages have a service layer and a LangGraph-compatible state schema, but no endpoint, no summarisation or trimming beyond a fixed message window, and no LangGraph checkpointer; Phase 7 decides whether to add `langgraph-checkpoint-postgres`.
+* **Cost control.** Token use is bounded per call, but there is no per-user quota or spend tracking.
+
 ## How planned features build on the catalogue data
 
 | Planned feature | Needs from the catalogue |
 |---|---|
 | Cart and orders | Implemented; see the orders section below |
-| AI features | pgvector extension (already installed), an embedding column on `products`, description/specification text; `Category` for query filters |
+| AI features | Knowledge store and provider layer implemented (see the AI foundation section); product embeddings, the Search and Listing agents and LangGraph orchestration remain |
 
 ## Suggested improvements (ordered by value)
 1. Frontend tests (Vitest + Testing Library) for `validate`, `toInput`, `ProductFilters`, `RequireRole`.

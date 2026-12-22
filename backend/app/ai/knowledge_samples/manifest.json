@@ -1,0 +1,8 @@
+[
+  {"file": "buyer-processor-generations.md", "source": "sample/buyer/processor-generations", "title": "Choosing a laptop processor generation", "audience": "BUYER", "category": "laptops", "doc_type": "GUIDE"},
+  {"file": "buyer-ram-and-ssd.md", "source": "sample/buyer/ram-and-ssd", "title": "RAM and SSD guide", "audience": "BUYER", "category": "laptops", "doc_type": "GUIDE"},
+  {"file": "buyer-faq.md", "source": "sample/buyer/faq", "title": "Buyer FAQ", "audience": "BUYER", "category": null, "doc_type": "FAQ"},
+  {"file": "seller-listing-guidelines.md", "source": "sample/seller/listing-guidelines", "title": "Seller listing guidelines", "audience": "SELLER", "category": null, "doc_type": "GUIDE"},
+  {"file": "seller-category-requirements.md", "source": "sample/seller/category-requirements", "title": "Category requirements", "audience": "SELLER", "category": "laptops", "doc_type": "REFERENCE"},
+  {"file": "seller-prohibited-items.md", "source": "sample/seller/prohibited-items", "title": "Prohibited and restricted items", "audience": "SELLER", "category": null, "doc_type": "POLICY"}
+]

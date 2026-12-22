@@ -28,7 +28,27 @@ class Settings(BaseSettings):
     llm_model: str = ""
     embedding_provider: str = "gemini"
     embedding_model: str = ""
-    gemini_api_key: str = ""
+    gemini_api_key: SecretStr = SecretStr("")
+
+    # AI foundation. Models fall back to these defaults when the variables are empty.
+    llm_temperature: float = Field(default=0.2, ge=0, le=2)
+    llm_max_output_tokens: int = Field(default=1024, ge=16, le=8192)
+    ai_timeout_seconds: float = Field(default=30, gt=0, le=300)
+    ai_max_retries: int = Field(default=2, ge=0, le=5)  # extra attempts, transient only
+    ai_retry_base_delay_seconds: float = Field(default=0.5, ge=0, le=30)
+    # The vector column is created with this width (migration 0005); changing it needs a
+    # new migration and re-embedding. Gemini embeddings can be truncated to it.
+    embedding_dimensions: int = Field(default=768, ge=8, le=2000)
+    embedding_batch_size: int = Field(default=32, ge=1, le=100)
+    rag_chunk_size: int = Field(default=800, ge=100, le=4000)
+    rag_chunk_overlap: int = Field(default=100, ge=0)
+    rag_top_k: int = Field(default=4, ge=1, le=20)
+    rag_max_top_k: int = Field(default=10, ge=1, le=50)
+    rag_min_score: float = Field(default=0.0, ge=-1, le=1)  # cosine similarity floor
+    rag_max_chunks_per_document: int = Field(default=150, ge=1)
+    ai_max_query_chars: int = Field(default=1000, ge=10, le=20000)
+    ai_max_document_bytes: int = Field(default=200_000, ge=1000)
+    ai_max_context_chars: int = Field(default=6000, ge=500)  # prompt context budget
 
     # HS256 needs a key of at least 32 bytes; there is deliberately no default.
     jwt_secret_key: SecretStr
@@ -66,6 +86,14 @@ class Settings(BaseSettings):
     @classmethod
     def _empty_domain_is_none(cls, value: object) -> object:
         return value or None
+
+    @model_validator(mode="after")
+    def _chunk_overlap_smaller_than_size(self) -> Self:
+        if self.rag_chunk_overlap >= self.rag_chunk_size:
+            raise ValueError("RAG_CHUNK_OVERLAP must be smaller than RAG_CHUNK_SIZE")
+        if self.rag_top_k > self.rag_max_top_k:
+            raise ValueError("RAG_TOP_K must not exceed RAG_MAX_TOP_K")
+        return self
 
     @model_validator(mode="after")
     def _samesite_none_requires_secure(self) -> Self:

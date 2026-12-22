@@ -166,6 +166,20 @@ All endpoints require a signed-in account with the `BUYER` role (401 without a s
 ### Static files
 `GET /uploads/products/<uuid>.<jpg|png|webp>` — only this folder is exposed.
 
+### AI foundation (ADMIN only; writes also need CSRF)
+Every route returns `401` anonymously and `403` for buyers and sellers. Provider problems return `503` (not configured or transient) or `502` (rejected or unusable response) with a generic `detail`; keys and vendor messages are never returned.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/ai/status` | Provider and model names, `api_key_configured` (boolean), embedding dimensions, chunking and top-k settings, timeout and retries. No secrets |
+| POST | `/api/ai/knowledge/documents` | `multipart/form-data`: `file` (`.txt`/`.md`, UTF-8), `source`, `title`, `audience`, `doc_type`, optional `category`, `status` (optional: a new document defaults to `DRAFT`; re-ingesting an existing one keeps its current status unless `status` is sent). Upsert by `source`. `201` when created, `200` otherwise. Body: `{"action":"created\|updated\|metadata_updated\|unchanged","document":{...},"warnings":[...]}`. `409` same text under another source; `413` over `AI_MAX_DOCUMENT_BYTES`; `415` other file types; `422` invalid or empty text, too many chunks |
+| GET | `/api/ai/knowledge/documents` | Paginated (`page`, `page_size`); filters `audience`, `status` |
+| GET | `/api/ai/knowledge/documents/{id}` | One document (metadata, version, chunk count); `404` if unknown |
+| PATCH | `/api/ai/knowledge/documents/{id}` | Metadata only (`title`, `audience`, `doc_type`, `category`, `status`); publishing or archiving never re-embeds |
+| DELETE | `/api/ai/knowledge/documents/{id}` | `204`; chunks are deleted with it |
+| POST | `/api/ai/knowledge/search` | `{"query","audience","category?","doc_type?","top_k?"}` -> `{"results":[{chunk_id,document_id,source,title,audience,category,doc_type,content,score}]}`; `PUBLISHED` documents only; `top_k` above `RAG_MAX_TOP_K` or an empty/over-long query -> `422` |
+| POST | `/api/ai/knowledge/ask` | Same body; returns `{"answer","insufficient_context","citations":[{chunk_id,source,title,quote}],"sources_considered","warnings"}`. With no relevant chunks the model is not called. An answer without valid citations, or citing anything not retrieved, is rejected (`502`). Both `search` and `ask` return `409` when published knowledge for the audience was embedded with a different model than the configured `EMBEDDING_MODEL` (re-ingest to fix) |
+
 ## Examples
 
 All write calls need the session cookie and the `X-CSRF-Token` header.

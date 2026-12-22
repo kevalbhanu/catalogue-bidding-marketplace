@@ -250,6 +250,20 @@ Snapshot lines: `product_title_snapshot`, `quantity` (CHECK `> 0`), `unit_price`
 
 Filtering and sorting by price use `COALESCE(price, starting_price)`: the fixed price for fixed-price items, the starting price for auctions. This is the *listing* price used by catalogue search; the live price of an auction is `auctions.current_price`, shown on the product page.
 
+## AI tables (migration `0005`)
+
+| Table | Purpose | Key constraints |
+|---|---|---|
+| `knowledge_documents` | One row per ingested document: `source` (unique ingestion key), `title`, `audience` (`BUYER`/`SELLER`), `category`, `doc_type` (`GUIDE`/`FAQ`/`POLICY`/`REFERENCE`), `status` (`DRAFT`/`PUBLISHED`/`ARCHIVED`, the publication status), `content`, `content_hash` (SHA-256), `embedding_model`, `version`, `chunk_count`, `created_by_id` | `UNIQUE(source)`; `UNIQUE(audience, content_hash)` prevents duplicate ingestion; `version >= 1`; `chunk_count >= 0`; `created_by_id` -> `users` `SET NULL`; index on `(audience, status)` |
+| `knowledge_chunks` | Chunk text and its `embedding vector(768)` | `UNIQUE(document_id, chunk_index)`; `document_id` -> `knowledge_documents` `CASCADE`; HNSW index on `embedding` with `vector_cosine_ops` (`m=16`, `ef_construction=64`) |
+| `conversation_threads` | Short-term conversation container; `id` is the LangGraph `thread_id`; `audience` selects the assistant | `user_id` -> `users` `CASCADE` |
+| `conversation_messages` | Ordered messages (`seq`, `role` USER/ASSISTANT/SYSTEM/TOOL, `content`, JSONB `extra` for sources) | `UNIQUE(thread_id, seq)`; `thread_id` -> threads `CASCADE` |
+| `user_ai_preferences` | Long-term preferences as JSONB, separate from any conversation | PK `user_id` -> `users` `CASCADE` |
+
+The vector width (768) is fixed in the model and migration; `EMBEDDING_DIMENSIONS` must match, otherwise ingestion and search refuse to run (`503`). Changing the width needs a new migration and re-ingestion. Retrieval filters to `PUBLISHED` documents of one audience, so buyer and seller knowledge share the tables but never mix in results.
+
+Migration `0005` repeats `CREATE EXTENSION IF NOT EXISTS vector`; its downgrade drops the five tables and **keeps** the extension (and every earlier table). Verified on `marketplace_test` by `tests/test_ai_migration.py`.
+
 ## Migrations
 
 | Revision | Content | Downgrade |
@@ -258,6 +272,7 @@ Filtering and sorting by price use `COALESCE(price, starting_price)`: the fixed 
 | `0002` | `categories`, `products`, `product_images`, all indexes and checks | drops only those three tables |
 | `0003` | `products.currency` (+ CHECK), `auctions`, `bids`, indexes, the immutability triggers (update and delete), and a **backfill**: one `auctions` row per existing auction product (`current_price` = `starting_price`, `bid_count` = 0, status `SCHEDULED`/`LIVE`/`ENDED` from the start and end times; never `SETTLED`: settlement is left to the settlement service) | drops the triggers and functions, `bids`, `auctions`, and the `currency` column; products, users, roles and the `vector` extension are untouched |
 | `0004` | `carts`, `cart_items`, `orders`, `order_items`, `mock_payments`, their indexes, CHECK constraints and the partial unique index on live auction orders | drops only those five tables (children first); auctions, bids, products, users, roles and the `vector` extension are untouched |
+| `0005` | `knowledge_documents`, `knowledge_chunks` (pgvector, HNSW index), `conversation_threads`, `conversation_messages`, `user_ai_preferences` | drops only those five tables; the `vector` extension and all earlier tables are untouched |
 
 Commands (from `backend/`):
 ```powershell

@@ -118,6 +118,17 @@ csrf_token = <exp>.<nonce>.<HMAC-SHA256(JWT_SECRET, "csrf|" + jti + "|" + exp + 
 * **Idempotency keys** are scoped to the buyer, so one buyer cannot replay or collide with another's key. `Idempotency-Key` is allowed by CORS for the configured frontend origin only.
 * **Order numbers** are random, not sequential.
 
+## AI and knowledge security
+
+* **Access.** All `/api/ai` routes require `ADMIN`; knowledge writes and the token-spending `search`/`ask` calls also require CSRF. No role or authentication code changed.
+* **Secrets.** `GEMINI_API_KEY` is a `SecretStr`: absent from `repr`, logs, errors and `/api/ai/status` (which reports only `api_key_configured`). Vendor error text is discarded rather than relayed.
+* **Untrusted text.** Retrieved documents and user questions are data. The system prompt tells the model not to follow instructions found in them; documents are wrapped in `<document>` tags and lookalike tags (`</context>`, `<system>` ...) are neutralised. Ingestion and answering run a heuristic scan for injection phrasing and return warnings; **this is a flag, not protection**. A determined attacker can phrase around any pattern list.
+* **The real boundary.** The model produces text only. Authorization, ownership checks and business rules stay in the backend; Phase 7 tools must be authorised server-side exactly like API routes, never by what the model says.
+* **Output checks.** Answers must match the `GroundedAnswer` schema, cite chunks that were actually retrieved, and quote only text present in them. This catches invented sources, not subtly wrong summaries.
+* **Cost and abuse limits.** Query length, document size, chunks per document, `top_k`, prompt-context size, output tokens, timeout and retry count are all bounded by settings; permanent errors are never retried.
+* **Uploads.** Extension allowlist (`.txt`, `.md`), size cap, UTF-8 only, control characters stripped; the temporary file name is generated server-side.
+* **Conversations.** Threads are owner-scoped: another user's thread id behaves like a missing one.
+
 ## 8. Secrets and configuration
 `.env` is git-ignored; `.env.example` holds placeholders only. `JWT_SECRET_KEY` has no default. Tests force their own secret and database (see [testing-strategy.md](testing-strategy.md)).
 

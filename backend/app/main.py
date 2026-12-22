@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.errors import DomainError
 from app.core.security import CSRF_HEADER_NAME
 from app.db.session import SessionLocal, engine
+from app.modules.ai.router import router as ai_router
 from app.modules.auctions.router import router as auctions_router
 from app.modules.auth.router import router as auth_router
 from app.modules.cart.router import router as cart_router
@@ -60,6 +61,7 @@ app.include_router(products_router)
 app.include_router(auctions_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
+app.include_router(ai_router)
 
 # Only the product-upload folder is exposed, never the wider upload directory.
 _product_uploads = settings.upload_dir.resolve() / "products"

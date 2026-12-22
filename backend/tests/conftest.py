@@ -55,6 +55,11 @@ os.environ["JWT_ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 os.environ["COOKIE_SECURE"] = "false"
 os.environ["COOKIE_SAMESITE"] = "lax"
 os.environ.pop("COOKIE_DOMAIN", None)
+# Tests never reach a real AI provider: no key, default models, fast retries.
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["LLM_MODEL"] = ""
+os.environ["EMBEDDING_MODEL"] = ""
+os.environ["AI_RETRY_BASE_DELAY_SECONDS"] = "0"
 # Uploads go to a throwaway directory, never the real backend/uploads folder.
 _UPLOAD_DIR = tempfile.mkdtemp(prefix="marketplace-test-uploads-")
 os.environ["UPLOAD_DIR"] = _UPLOAD_DIR

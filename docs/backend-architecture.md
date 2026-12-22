@@ -162,3 +162,27 @@ Every code path takes locks in one global order: **cart → order → product (b
 ### Stock edits by sellers
 
 `update_product` locks the product row (the same lock checkout takes) and then, when the request changes `stock`, compares the current value with the required `expected_stock`; a difference raises 409 before anything is written. Requests that omit `stock` never write it (partial update via `exclude_unset`). Because the check runs under the row lock, a seller edit and a checkout racing each other either apply in sequence (the edit first, then the sale from the new stock) or the edit is refused. The lock order stays product, then auction (`sync_with_product`).
+
+## AI foundation
+
+| Piece | Location | Role |
+|---|---|---|
+| Provider interfaces | `app/ai/providers/base.py` | `ChatProvider`, `EmbeddingProvider` protocols |
+| Gemini implementation | `app/ai/providers/gemini.py` | Only module importing `langchain-google-genai`; lazy client, API key checked on first use |
+| Registry and caching | `app/ai/providers/factory.py` | Name -> implementation; one cached client per process; `get_chat_provider` / `get_embedding_provider` dependencies |
+| Resilience | `app/ai/providers/resilience.py` | `asyncio.wait_for` timeout, bounded retries with exponential backoff and jitter for transient errors only, vendor-error translation; vendor messages are never logged or returned |
+| Errors | `app/ai/errors.py` | `AIConfigurationError` (503), `AITransientError` (503), `AIPermanentError` (502), `AIResponseError` (502); all `DomainError`s |
+| Loading, chunking | `app/ai/rag/` | UTF-8 `.txt`/`.md` via langchain-core `Blob`; `RecursiveCharacterTextSplitter` using `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` |
+| Safety and validation | `app/ai/safety.py`, `app/ai/validation.py`, `app/ai/prompts.py` | Input limits, prompt-structure neutralising, heuristic injection flags, citation validation, prompt templates |
+| Services | `app/services/knowledge_service.py`, `rag_service.py`, `conversation_service.py` | Ingestion lifecycle, retrieval, grounded answers, threads |
+| Router | `app/modules/ai/router.py` | ADMIN-only endpoints under `/api/ai` |
+
+**Ingestion is an upsert keyed by `source`:** `created`, `unchanged` (same text, model and metadata: nothing is embedded), `metadata_updated` (same text: no re-embedding) or `updated` (new text or embedding model: chunks replaced in one transaction, `version` incremented). The same text under a different source for the same audience is a `409`. A provider failure leaves the previous version intact because writes happen only after embedding succeeds.
+
+**Embedding-model compatibility:** every document records the `embedding_model` it was embedded with, and retrieval only considers documents whose model equals the currently configured `EMBEDDING_MODEL`. If published documents exist for the audience but none match, retrieval fails fast with `409` (before any embedding call) telling the administrator to re-ingest; if only some match, the stale ones are skipped and a warning is logged. Changing `EMBEDDING_MODEL` therefore requires re-ingesting existing documents (the same source and text is re-embedded automatically because the stored model differs).
+
+**Retrieval:** `SET LOCAL hnsw.iterative_scan = relaxed_order` is issued before the query so the HNSW index keeps scanning until the `PUBLISHED`/audience/category filters are satisfied. `RAG_MIN_SCORE` drops weak matches; `top_k` is capped by `RAG_MAX_TOP_K`.
+
+**Logging** (`app.ai` logger): operation, latency, attempt numbers, chunk and result counts. Never keys, queries, answers or document text.
+
+**Phase 7 hook points:** `ConversationState` for graph state, `conversation_service.load_state` / `save_messages`, `knowledge_service.retrieve` as the retrieval tool (audience-scoped), the provider dependencies. Agent endpoints must authorise on the server like any other route; a model never decides access.
